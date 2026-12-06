@@ -1,0 +1,428 @@
+/* Bibliotheca Halcón – boekenlijst, boekpagina, bewerken, scannen, categorieën, menu */
+'use strict';
+const app = $('#app');
+let state = { f: Object.assign({ q: '', cat: '', lang: '', sort: 'title', dir: 1, mode: 'grid' }, JSON.parse(localStorage.getItem(LS + 'filter') || '{}'), { q: '' }) };
+const saveFilter = () => { const { q, ...f } = state.f; localStorage.setItem(LS + 'filter', JSON.stringify(f)); };
+
+/* ================= sorteren & filteren ================= */
+const SORTS = [['title', 'Titel'], ['author', 'Auteur'], ['cat', 'Categorie'], ['lang', 'Taal'], ['year', 'Jaar van uitgave'], ['publisher', 'Uitgeverij'], ['bought', 'Aankoopdatum'], ['shop', 'Waar gekocht'], ['priceEUR', 'Prijs in euro'], ['condition', 'Staat'], ['added', 'Laatst toegevoegd']];
+const ARTICLES = /^(de|het|een|the|an?|der|die|das|ein|eine|le|la|les|un|une|l')\s+|^l'/i;
+const titleKey = t => String(t || '').trim().replace(ARTICLES, '').trim();
+function authorKey(a) {
+  // sorteren op familienaam van de eerste auteur: "Helen Macdonald" → "Macdonald Helen"; "Macdonald, Helen" blijft zo
+  const first = String(a || '').split(/;| & | en | and /)[0].trim();
+  if (!first) return '';
+  const parts = first.split(',').map(s => s.trim()).filter(Boolean);
+  if (parts.length >= 2 && parts[0].split(/\s+/).length <= 2 && parts[1].split(/\s+/).length <= 3 && !/\s/.test(parts[0].replace(/^(van|von|de|der|den|du|le|la)\s+/i, ''))) return parts[0] + ' ' + parts[1];
+  const w = parts[0].split(/\s+/); if (w.length < 2) return parts[0];
+  // tussenvoegsels: "Ludo Van Bauwel" → onder V (Belgisch), "Jan van der Berg" → onder B (Nederlands)
+  let i = w.length - 2; while (i >= 1 && /^(van|von|de|der|den|du|le|la|ten|ter|d'|op|in|'t)$/i.test(w[i])) i--;
+  const parts2 = w.slice(i + 1, -1), last = w[w.length - 1], given = w.slice(0, i + 1).join(' ');
+  return parts2.length && /^[A-Z]/.test(parts2[0]) ? `${parts2.join(' ')} ${last} ${given}` : `${last} ${given} ${parts2.join(' ')}`.trim();
+}
+function sortVal(b, k) {
+  switch (k) {
+    case 'title': return titleKey(b.title);
+    case 'author': return authorKey(b.author);
+    case 'cat': return catName(b.cat);
+    case 'lang': return langName(b.lang);
+    case 'year': return num(b.year);
+    case 'pages': return num(b.pages);
+    case 'edition': return num(b.edition);
+    case 'priceEUR': return b.priceEUR == null ? null : +b.priceEUR;
+    case 'price': return num(b.price);
+    case 'condition': { const i = CONDITIONS.indexOf(b.condition); return i < 0 ? null : i; }
+    case 'added': return b.createdAt || 0;
+    default: return b[k] ?? '';
+  }
+}
+function sortBooks(list, k, dir = 1) {
+  const empty = v => v == null || v === '';
+  return list.map(b => [sortVal(b, k), b]).sort(([va, a], [vb, b]) => {
+    if (empty(va) !== empty(vb)) return empty(va) ? 1 : -1;
+    let c = 0;
+    if (!empty(va)) c = typeof va === 'number' && typeof vb === 'number' ? va - vb : coll.compare(String(va), String(vb));
+    return c * dir || coll.compare(titleKey(a.title), titleKey(b.title));
+  }).map(x => x[1]);
+}
+function filterBooks(f) {
+  const words = String(f.q || '').split(/\s+/).map(norm).filter(Boolean);
+  return DB.books.filter(b => {
+    if (f.cat && b.cat !== f.cat) return false;
+    if (f.lang && b.lang !== f.lang) return false;
+    if (!words.length) return true;
+    const hay = norm([b.title, b.author, b.publisher, b.isbn, b.note, b.shop, catName(b.cat), langName(b.lang), b.year].join(' '));
+    return words.every(w => hay.includes(w));
+  });
+}
+function filterLabel(f) {
+  return [f.cat ? catName(f.cat) : '', f.lang ? langName(f.lang) : '', f.q ? `“${f.q}”` : ''].filter(Boolean).join(' · ');
+}
+const plural = (n, one, more) => `${fmtNum(n)} ${n === 1 ? one : more}`;
+function setThumbs(root) {
+  const io = 'IntersectionObserver' in window ? new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { fill(e.target); io.unobserve(e.target); } }), { rootMargin: '400px' }) : null;
+  function fill(img) { const b = DB.book(img.dataset.th); img.src = (b && b.cover && b.cover.thumb) || 'icons/placeholder.jpg'; }
+  $$('img[data-th]', root).forEach(img => io ? io.observe(img) : fill(img));
+}
+
+/* ================= boekenlijst (startpagina) ================= */
+function viewHome() {
+  const f = state.f, all = DB.books.length;
+  app.innerHTML = `
+    <section class="hero bordeaux">
+      <img src="icons/logo-gold.png" alt="Bibliotheca Halcón">
+      <div class="actions">${Sync.user ? `<span id="syncdot" class="syncdot ${Sync.status}"></span>` : ''}<button class="iconbtn" id="menu" aria-label="Menu">${I.more}</button></div>
+      <div class="tooling"></div>
+    </section>
+    <div class="toolbar">
+      <label class="search">${I.search}<input id="q" type="search" placeholder="Zoek op titel, auteur, ISBN…" value="${esc(f.q)}" autocomplete="off"></label>
+      <div class="filters">
+        <select id="fcat" class="pill ${f.cat ? 'on' : ''}"><option value="">Alle categorieën</option>${cats().map(c => `<option value="${c.id}" ${f.cat === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+        <select id="flang" class="pill ${f.lang ? 'on' : ''}"><option value="">Alle talen</option>${LANGS.map(([c, n]) => `<option value="${c}" ${f.lang === c ? 'selected' : ''}>${n}</option>`).join('')}</select>
+      </div>
+      <div class="sortrow">
+        <span id="count" class="count"></span>
+        <select id="fsort" class="pill small" aria-label="Sorteren op">${SORTS.map(([k, n]) => `<option value="${k}" ${f.sort === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
+        <button class="tbtn" id="fdir" aria-label="Volgorde omkeren">${f.dir > 0 ? I.sortAsc : I.sortDesc}</button>
+        <button class="tbtn" id="fmode" aria-label="Weergave">${f.mode === 'grid' ? I.list : I.grid}</button>
+      </div>
+    </div>
+    <main class="lib"><div id="results"></div></main>
+    <button class="fab" id="add">${I.plus} Boek</button>`;
+  const results = () => {
+    const list = sortBooks(filterBooks(f), f.sort, f.dir);
+    $('#count').textContent = list.length === all ? plural(all, 'boek', 'boeken') : `${fmtNum(list.length)} van ${plural(all, 'boek', 'boeken')}`;
+    const r = $('#results');
+    if (!all) r.innerHTML = `<div class="empty">${ORN}<h2>Nog geen boeken</h2><p>Tik op <b>Boek</b> om het eerste boek van je bibliotheek toe te voegen. Met de scanner vul je titel, auteur en uitgeverij vanzelf in.</p></div>`;
+    else if (!list.length) r.innerHTML = `<div class="empty"><p>Geen boeken gevonden.</p><button class="btn secondary inline" id="clr">Filter wissen</button></div>`;
+    else if (f.mode === 'grid') r.innerHTML = `<div class="shelf">${list.map(b => `<a class="bk" href="#/boek/${b.id}">
+        <div class="cv"><img data-th="${b.id}" alt=""></div>
+        <b>${esc(b.title || 'Zonder titel')}</b><span>${esc(b.author || '')}</span><small>${esc([b.year, b.edition ? b.edition + 'e druk' : ''].filter(Boolean).join(' · '))}</small></a>`).join('')}</div>`;
+    else r.innerHTML = `<div class="rows">${list.map(b => `<a class="brow" href="#/boek/${b.id}"><img data-th="${b.id}" alt="">
+        <div class="bm"><b>${esc(b.title || 'Zonder titel')}</b><span>${esc(b.author || '')}</span>
+        <small>${esc([catName(b.cat), langName(b.lang), b.year].filter(Boolean).join(' · '))}</small></div>${I.chev}</a>`).join('')}</div>`;
+    setThumbs(r);
+    const c = $('#clr'); if (c) c.onclick = () => { Object.assign(f, { q: '', cat: '', lang: '' }); saveFilter(); viewHome(); };
+  };
+  results();
+  let t; $('#q').oninput = e => { f.q = e.target.value; clearTimeout(t); t = setTimeout(results, 120); };
+  $('#fcat').onchange = e => { f.cat = e.target.value; saveFilter(); e.target.classList.toggle('on', !!f.cat); results(); };
+  $('#flang').onchange = e => { f.lang = e.target.value; saveFilter(); e.target.classList.toggle('on', !!f.lang); results(); };
+  $('#fsort').onchange = e => { f.sort = e.target.value; f.dir = f.sort === 'added' ? -1 : 1; saveFilter(); $('#fdir').innerHTML = f.dir > 0 ? I.sortAsc : I.sortDesc; results(); };
+  $('#fdir').onclick = () => { f.dir = -f.dir; saveFilter(); $('#fdir').innerHTML = f.dir > 0 ? I.sortAsc : I.sortDesc; results(); };
+  $('#fmode').onclick = () => { f.mode = f.mode === 'grid' ? 'list' : 'grid'; saveFilter(); $('#fmode').innerHTML = f.mode === 'grid' ? I.list : I.grid; results(); };
+  $('#add').onclick = () => go('#/nieuw');
+  $('#menu').onclick = homeMenu;
+}
+
+function homeMenu() {
+  openSheet(`<div class="sh"><h2>Menu</h2><button data-x>Sluit</button></div>
+    <div class="group">
+      <a class="menu-item" href="#/lijst">${I.doc} Lijst maken (PDF of Excel)</a>
+      <a class="menu-item" href="#/categorieen">${I.tag} Categorieën</a>
+    </div>
+    <div class="group">
+      <button class="menu-item" data-exp>${I.download} Back-up maken</button>
+      <label class="menu-item">${I.upload} Back-up terugzetten<input type="file" accept=".json,application/json" hidden data-imp></label>
+    </div>
+    ${Sync.user ? `<div class="group"><button class="menu-item" data-sync>${I.restore} Nu synchroniseren</button><button class="menu-item" data-out>${I.upload} Afmelden</button></div>` : ''}
+    <div class="group"><a class="menu-item" href="../halcon/">${I.falcon} Valkerij Halcón openen</a></div>
+    ${!Sync.enabled && !DB.books.length ? `<div class="group"><button class="menu-item" data-demo>${I.book} Voorbeeldgegevens laden</button></div>` : ''}
+    <p class="hint center">${esc(Sync.label())}${Sync.user ? `<br>${esc(Sync.user.email)}` : ''}<br>Bibliotheca Halcón · versie ${APP_VERSION}</p>`, (sh, close) => {
+    $('[data-x]', sh).onclick = close;
+    $$('a.menu-item', sh).forEach(a => a.addEventListener('click', close));
+    $('[data-exp]', sh).onclick = () => { close(); exportBackup(); };
+    $('[data-imp]', sh).onchange = e => { close(); importBackup(e.target.files[0]); };
+    const s = $('[data-sync]', sh); if (s) s.onclick = async () => { close(); toast('Synchroniseren…'); await Sync.run(); toast(Sync.status === 'ok' ? 'Gesynchroniseerd' : 'Synchroniseren mislukt'); render(true); };
+    const o = $('[data-out]', sh); if (o) o.onclick = async () => {
+      close(); if (!await confirmSheet('Afmelden?', 'De gegevens worden van dit toestel gewist; ze blijven online bewaard. Daarna moet je opnieuw aanmelden.', 'Afmelden')) return;
+      await Sync.signOut(); render();
+    };
+    const d = $('[data-demo]', sh); if (d) d.onclick = async () => { close(); await seedDemo(); render(); };
+  });
+}
+
+/* ================= boekpagina ================= */
+function viewBook(id) {
+  const b = DB.book(id);
+  if (!b) return go('#/', true);
+  const row = (k, v) => v === '' || v == null ? '' : `<div class="row"><span class="k">${k}</span><span class="v">${v}</span></div>`;
+  const ph = (f, label) => b[f] ? `<button class="ph" data-ph="${f}" aria-label="${label} groot bekijken"><img src="${b[f].thumb}" alt=""><span>${label}</span></button>`
+    : `<div class="ph none"><img src="icons/placeholder.jpg" alt=""><span>${label}</span></div>`;
+  const price = b.price !== '' && b.price != null ? fmtMoney(num(b.price), b.currency || 'EUR') : '';
+  const eur = b.currency && b.currency !== 'EUR' && b.price !== '' && b.price != null
+    ? (b.priceEUR != null ? fmtMoney(b.priceEUR) + (b.eurManual ? ' <small>(zelf ingevuld)</small>' : b.rate ? ` <small>(koers ${fmtD(b.rateDate)})</small>` : '') : b.ratePending ? '<small>wordt berekend zodra je online bent</small>' : '<small>niet gekend</small>') : '';
+  const sec = (title, rows) => rows.trim() ? `<div class="group"><h3>${title}</h3>${rows}</div>` : '';
+  app.innerHTML = topbar('Boek', { back: '#/', right: `<a class="textbtn" href="#/boek/${id}/bewerk">Bewerk</a>` }) + `<main>
+    <div class="covers">${ph('cover', 'Kaft')}${ph('back', 'Achterkant')}</div>
+    <h2 class="b-title">${esc(b.title || 'Zonder titel')}</h2>
+    ${b.author ? `<p class="b-author">${esc(b.author)}</p>` : ''}
+    ${ORN}
+    ${sec('Uitgave', row('Uitgeverij', esc(b.publisher)) + row('Jaar van uitgave', esc(b.year)) + row('Druk', b.edition ? esc(b.edition) + 'e druk' : '') +
+      row('Taal', esc(langName(b.lang))) + row('Categorie', esc(catName(b.cat))) + row('ISBN', esc(b.isbn)) + row("Aantal pagina's", esc(b.pages)) + row('Staat', esc(b.condition)))}
+    ${sec('Aankoop', row('Aankoopdatum', fmtD(b.bought)) + row('Waar gekocht', esc(b.shop)) + row('Prijs', price) + row('In euro', eur))}
+    ${b.note ? `<div class="group"><h3>Opmerking</h3><div class="notes">${esc(b.note)}</div></div>` : ''}
+    <a class="btn primary" href="#/boek/${id}/bewerk">${I.edit} Bewerken</a>
+  </main>`;
+  $$('[data-ph]').forEach(x => x.onclick = () => showPhoto(b[x.dataset.ph], x.dataset.ph === 'cover' ? 'Kaft' : 'Achterkant'));
+}
+
+/* ================= bewerken / nieuw boek ================= */
+function duplicatesOf(b) {
+  const i = b.isbn && ISBN.ok(b.isbn) ? ISBN.to13(b.isbn) : '', t = norm(b.title), a = norm(b.author);
+  return DB.books.filter(x => x.id !== b.id && ((i && x.isbn && ISBN.to13(x.isbn) === i) || (t && norm(x.title) === t && a === norm(x.author))));
+}
+function dupSheet(dups, text) {
+  return new Promise(res => {
+    openSheet(`<div class="sh"><h2>Dit boek heb je al</h2></div>
+      <p class="sheet-text">${esc(text)}</p>
+      <div class="rows">${dups.map(b => `<button class="brow" data-see="${b.id}"><img src="${(b.cover && b.cover.thumb) || 'icons/placeholder.jpg'}" alt="">
+        <div class="bm"><b>${esc(b.title)}</b><span>${esc(b.author || '')}</span><small>${esc([b.year, b.edition ? b.edition + 'e druk' : '', langName(b.lang)].filter(Boolean).join(' · '))}</small></div>${I.chev}</button>`).join('')}</div>
+      <div class="btn-row"><button class="btn primary" data-ok>Toch verdergaan</button><button class="btn secondary" data-no>Annuleren</button></div>`, (sh, c) => {
+      $('[data-ok]', sh).onclick = () => { c(); res('go'); };
+      $('[data-no]', sh).onclick = () => { c(); res('cancel'); };
+      $$('[data-see]', sh).forEach(x => x.onclick = () => { c(); res('see:' + x.dataset.see); });
+      sh.addEventListener('dismiss', () => res('cancel'));
+    });
+  });
+}
+
+function viewEdit(id) {
+  const isNew = !id;
+  const orig = isNew ? null : DB.book(id);
+  if (!isNew && !orig) return go('#/', true);
+  const b = isNew
+    ? { id: uid(), kind: 'book', title: '', author: '', publisher: '', lang: '', cat: state.f.cat || '', year: '', edition: '', isbn: '', pages: '', condition: '', bought: '', shop: '', price: '', currency: 'EUR', priceEUR: null, eurManual: false, note: '', cover: null, back: null, createdAt: Date.now() }
+    : JSON.parse(JSON.stringify(orig));
+  const publishers = [...new Set(DB.books.map(x => x.publisher).filter(Boolean))].sort(coll.compare);
+  const shops = [...new Set(DB.books.map(x => x.shop).filter(Boolean))].sort(coll.compare);
+  const opt = (v, cur, label = v) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
+  const phPick = f => `<div class="pick" data-pick="${f}">
+      <label class="pv">${b[f] ? `<img src="${b[f].thumb}" alt="">` : `<span class="add">${I.camera}<b>${f === 'cover' ? 'Kaft' : 'Achterkant'}</b></span>`}
+        <input type="file" accept="image/*" hidden></label>
+      <div class="pl"><span>${f === 'cover' ? 'Kaft' : 'Achterkant'}</span>${b[f] ? `<button type="button" class="rm" data-rm="${f}">Wissen</button>` : ''}</div></div>`;
+  app.innerHTML = topbar(isNew ? 'Nieuw boek' : 'Boek bewerken', { back: isNew ? '#/' : `#/boek/${id}`, right: '<button class="textbtn" data-save>Bewaar</button>' }) + `<main>
+    <form class="form" id="bf" autocomplete="off">
+      <button type="button" class="btn scan" id="scan">${I.barcode} ${isNew ? 'Scan streepjescode (ISBN)' : 'Opnieuw scannen'}</button>
+      <div class="picks">${phPick('cover')}${phPick('back')}</div>
+      <div class="group"><h3>Boek</h3>
+        <label class="field"><span>Titel *</span><textarea name="title" rows="1" class="grow">${esc(b.title)}</textarea></label>
+        <label class="field"><span>Auteur(s)</span><input name="author" value="${esc(b.author)}"></label>
+        <label class="field"><span>Uitgeverij</span><input name="publisher" list="dl-pub" value="${esc(b.publisher)}"></label>
+        <div class="field isbn"><span>ISBN</span><div class="inrow"><input name="isbn" inputmode="numeric" value="${esc(b.isbn)}" placeholder="13 of 10 cijfers"><button type="button" class="mini-btn" id="lookup">${I.search} Opzoeken</button></div></div>
+        <div class="two"><label class="field"><span>Jaar van uitgave</span><input name="year" inputmode="numeric" maxlength="4" value="${esc(b.year)}"></label>
+          <label class="field"><span>Druk</span><input name="edition" inputmode="numeric" value="${esc(b.edition)}" placeholder="bv. 1"></label></div>
+        <div class="two"><label class="field"><span>Taal</span><select name="lang"><option value="">–</option>${LANGS.map(([c, n]) => opt(c, b.lang, n)).join('')}</select></label>
+          <label class="field"><span>Aantal pagina's</span><input name="pages" inputmode="numeric" value="${esc(b.pages)}"></label></div>
+        <div class="two"><label class="field"><span>Categorie</span><select name="cat"><option value="">–</option>${cats().map(c => opt(c.id, b.cat, c.name)).join('')}<option value="__new">+ Nieuwe categorie…</option></select></label>
+          <label class="field"><span>Staat</span><select name="condition"><option value="">–</option>${CONDITIONS.map(c => opt(c, b.condition)).join('')}</select></label></div>
+      </div>
+      <div class="group"><h3>Aankoop</h3>
+        <div class="two"><label class="field"><span>Aankoopdatum</span><input name="bought" type="date" value="${esc(b.bought)}" max="${todayISO()}"></label>
+          <label class="field"><span>Waar gekocht</span><input name="shop" list="dl-shop" value="${esc(b.shop)}"></label></div>
+        <div class="two"><label class="field"><span>Prijs</span><input name="price" inputmode="decimal" value="${esc(b.price)}" placeholder="0,00"></label>
+          <label class="field"><span>Munt</span><select name="currency">${Object.keys(CURRENCIES).map(c => opt(c, b.currency || 'EUR', `${CURRENCIES[c]} ${CUR_NAMES[c]}`)).join('')}</select></label></div>
+        <div class="field eur" id="eurbox" hidden><span>Prijs in euro</span><div class="inrow"><input name="priceEUR" inputmode="decimal" value="${b.priceEUR != null ? String(b.priceEUR).replace('.', ',') : ''}"><button type="button" class="mini-btn" id="eurauto" hidden>Automatisch</button></div><small id="eurinfo" class="fh"></small></div>
+      </div>
+      <div class="group"><h3>Opmerking</h3>
+        <label class="field"><textarea name="note" rows="3" class="grow" placeholder="bv. gesigneerd, met stofomslag…">${esc(b.note)}</textarea></label>
+      </div>
+      <div class="btn-row"><button class="btn primary" type="submit">${I.check} Bewaren</button>
+        ${isNew ? '' : `<button type="button" class="btn danger" id="del">${I.trash} Boek verwijderen</button>`}</div>
+      <datalist id="dl-pub">${publishers.map(p => `<option value="${esc(p)}">`).join('')}</datalist>
+      <datalist id="dl-shop">${shops.map(p => `<option value="${esc(p)}">`).join('')}</datalist>
+    </form></main>`;
+  const F = $('#bf');
+  const FIELDS = ['title', 'author', 'publisher', 'isbn', 'year', 'edition', 'lang', 'pages', 'cat', 'condition', 'bought', 'shop', 'price', 'currency', 'note'];
+  const collect = () => { for (const k of FIELDS) b[k] = F[k].value.trim(); if (b.cat === '__new') b.cat = ''; return b; };
+  const snapshot = () => JSON.stringify({ ...collect(), cover: b.cover && b.cover.local + (b.cover.path || ''), back: b.back && b.back.local + (b.back.path || ''), priceEUR: b.priceEUR, eurManual: b.eurManual });
+  const initial = snapshot();
+  state.guard = () => snapshot() !== initial;
+  $$('textarea.grow', F).forEach(t => { const g = () => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }; t.addEventListener('input', g); requestAnimationFrame(g); });
+
+  /* ---- foto's ---- */
+  const bindPick = f => {
+    const box = $(`[data-pick="${f}"]`, F);
+    $('input', box).onchange = async e => {
+      const file = e.target.files[0]; if (!file) return;
+      try { b[f] = await Files.fromPicked(file, b.id, f); box.outerHTML = phPick(f); bindPick(f); }
+      catch (err) { toast(err.message); }
+    };
+    const rm = $('[data-rm]', box); if (rm) rm.onclick = () => { b[f] = null; box.outerHTML = phPick(f); bindPick(f); };
+  };
+  bindPick('cover'); bindPick('back');
+
+  /* ---- prijs in euro ---- */
+  const eurBox = $('#eurbox'), eurIn = F.priceEUR, eurInfo = $('#eurinfo'), eurAuto = $('#eurauto');
+  let rateT, rateSeq = 0;
+  const showEur = () => {
+    const cur = F.currency.value, p = num(F.price.value);
+    eurBox.hidden = cur === 'EUR';
+    if (cur === 'EUR') return;
+    eurAuto.hidden = !b.eurManual;
+    if (b.eurManual) eurInfo.textContent = 'Zelf ingevuld.';
+    else if (p == null) { eurIn.value = ''; eurInfo.textContent = 'Wordt automatisch omgerekend met de ECB-koers van de aankoopdatum.'; }
+    else if (F.bought.value && F.bought.value < ECB_START) { eurIn.value = ''; eurInfo.textContent = 'Voor 1999 is er geen ECB-koers: vul het bedrag in euro zelf in.'; }
+    else if (b.priceEUR != null && b.rate) eurInfo.textContent = `Koers ${String(b.rate).replace('.', ',')} van ${fmtD(b.rateDate)} (ECB).`;
+    else if (b.ratePending) eurInfo.textContent = 'Wordt omgerekend zodra je online bent.';
+  };
+  const recalc = () => {
+    if (b.eurManual || F.currency.value === 'EUR') { showEur(); return; }
+    clearTimeout(rateT); const seq = ++rateSeq;
+    rateT = setTimeout(async () => {
+      collect(); eurInfo.textContent = 'Koers opvragen…';
+      await Rates.apply(b); if (seq !== rateSeq) return;
+      eurIn.value = b.priceEUR != null ? String(b.priceEUR).replace('.', ',') : ''; showEur();
+    }, 500);
+  };
+  ['price', 'currency', 'bought'].forEach(k => F[k].addEventListener('input', recalc));
+  F.currency.addEventListener('change', recalc);
+  eurIn.oninput = () => { b.eurManual = eurIn.value.trim() !== ''; b.priceEUR = num(eurIn.value); b.rate = null; b.ratePending = false; showEur(); if (!b.eurManual) recalc(); };
+  eurAuto.onclick = () => { b.eurManual = false; recalc(); };
+  showEur();
+
+  /* ---- categorie toevoegen ---- */
+  F.cat.onchange = async () => {
+    if (F.cat.value !== '__new') return;
+    const name = await promptSheet('Nieuwe categorie', 'Naam van de categorie', '', 'Toevoegen');
+    if (!name) { F.cat.value = b.cat || ''; return; }
+    let c = cats().find(x => norm(x.name) === norm(name));
+    if (!c) c = await DB.saveItem({ id: catId(name) + '_' + uid().slice(-4), kind: 'cat', name, order: cats().length });
+    const o = document.createElement('option'); o.value = c.id; o.textContent = c.name;
+    if (![...F.cat.options].some(x => x.value === c.id)) F.cat.insertBefore(o, F.cat.querySelector('[value="__new"]'));
+    F.cat.value = c.id;
+  };
+
+  /* ---- ISBN opzoeken / scannen ---- */
+  const fillFrom = async raw => {
+    const code = ISBN.clean(raw);
+    if (!ISBN.ok(code)) { toast('Dit is geen geldig ISBN'); return; }
+    F.isbn.value = code;
+    const dups = duplicatesOf({ ...collect(), isbn: code });
+    if (dups.length) {
+      const r = await dupSheet(dups, `Dit ISBN staat al in je bibliotheek. Heb je een tweede exemplaar of een andere druk? Dan kun je toch verdergaan.`);
+      if (r.startsWith('see:')) { state.guard = null; return go('#/boek/' + r.slice(4)); }
+      if (r === 'cancel') return;
+    }
+    if (!navigator.onLine) { toast('Offline: vul de gegevens zelf in'); return; }
+    const btn = $('#lookup'); btn.disabled = true; btn.classList.add('busy');
+    try {
+      const d = await ISBN.lookup(code);
+      let n = 0;
+      for (const k of ['title', 'author', 'publisher', 'year', 'pages', 'lang']) if (d[k] && !F[k].value.trim()) { F[k].value = d[k]; n++; }
+      $$('textarea.grow', F).forEach(t => t.dispatchEvent(new Event('input')));
+      toast(d.title ? (n ? `Gevonden: ${d.title}` : 'Gevonden – je velden waren al ingevuld') : 'Niet gevonden: vul de gegevens zelf in');
+    } catch (e) { toast('Opzoeken mislukt'); }
+    btn.disabled = false; btn.classList.remove('busy');
+  };
+  $('#lookup').onclick = () => F.isbn.value.trim() ? fillFrom(F.isbn.value) : toast('Typ eerst een ISBN of scan de streepjescode');
+  $('#scan').onclick = () => scanSheet(fillFrom);
+
+  /* ---- bewaren / verwijderen ---- */
+  const save = async e => {
+    e && e.preventDefault();
+    collect();
+    if (!b.title) { toast('Vul minstens de titel in'); F.title.focus(); return; }
+    if (b.isbn && !ISBN.ok(b.isbn)) { if (!await confirmSheet('ISBN klopt niet', `“${b.isbn}” is geen geldig ISBN (controlecijfer). Toch zo bewaren?`, 'Toch bewaren', false, 'Verbeteren')) return; }
+    b.isbn = b.isbn ? ISBN.clean(b.isbn) : '';
+    const dups = (isNew || norm(orig.title) !== norm(b.title) || norm(orig.author) !== norm(b.author) || ISBN.clean(orig.isbn) !== b.isbn) ? duplicatesOf(b) : [];
+    if (dups.length) {
+      const r = await dupSheet(dups, 'Er staat al een boek met dezelfde titel en auteur (of hetzelfde ISBN) in je bibliotheek. Toch bewaren?');
+      if (r.startsWith('see:')) { state.guard = null; return go('#/boek/' + r.slice(4)); }
+      if (r === 'cancel') return;
+    }
+    if (b.currency === 'EUR') b.eurManual = false;
+    if (!b.eurManual) await Rates.apply(b); else b.priceEUR = num(eurIn.value);
+    if (orig) for (const f of ['cover', 'back']) if (orig[f] && (!b[f] || b[f].local !== orig[f].local || b[f].path !== orig[f].path)) await Files.remove(orig[f]);
+    await DB.saveBook(b);
+    state.guard = null; toast('Bewaard'); go('#/boek/' + b.id, true);
+  };
+  F.onsubmit = save; $('[data-save]').onclick = save;
+  const del = $('#del'); if (del) del.onclick = async () => {
+    if (!await confirmSheet('Boek verwijderen?', `“${orig.title}” en de foto's worden uit je bibliotheek gewist.`, 'Verwijderen')) return;
+    await DB.deleteBook(orig.id); state.guard = null; toast('Verwijderd'); go('#/', true);
+  };
+}
+
+/* ================= streepjescode scannen ================= */
+async function scanSheet(onCode) {
+  try { await loadScript('vendor/html5-qrcode.min.js'); } catch { toast('De scanner kon niet geladen worden – ben je online?'); return; }
+  const H = window.__Html5QrcodeLibrary__, FMT = H.Html5QrcodeSupportedFormats;
+  const formats = [FMT.EAN_13, FMT.EAN_8, FMT.UPC_A];
+  let scanner = null, done = false, lastWarn = 0;
+  const stop = async () => { if (scanner) { try { if (scanner.isScanning) await scanner.stop(); scanner.clear(); } catch (e) { } scanner = null; } };
+  const found = async (text, close) => {
+    const code = ISBN.clean(text);
+    if (!(ISBN.valid13(code) && /^97[89]/.test(code))) {
+      if (Date.now() - lastWarn > 2500) { lastWarn = Date.now(); toast('Dit is geen ISBN-streepjescode'); }
+      return false;
+    }
+    if (done) return true; done = true;
+    if (navigator.vibrate) navigator.vibrate(60);
+    await stop(); close(); onCode(code); return true;
+  };
+  openSheet(`<div class="sh"><button data-x>Annuleer</button><h2>Scan ISBN</h2><span class="sh-sp"></span></div>
+    <div id="reader" class="reader"><p class="reader-msg">Camera starten…</p></div>
+    <p class="hint center">Houd de streepjescode op de achterkant van het boek in het kader. Meestal staat het ISBN er net boven.</p>
+    <label class="btn secondary">${I.camera} Foto van de streepjescode kiezen<input type="file" accept="image/*" hidden data-file></label>
+    <div id="reader-file" hidden></div>`, (sh, close) => {
+    $('[data-x]', sh).onclick = () => { stop(); close(); };
+    sh.addEventListener('dismiss', stop);
+    $('[data-file]', sh).onchange = async e => {
+      const file = e.target.files[0]; if (!file) return;
+      await stop();
+      try {
+        const s = new H.Html5Qrcode('reader-file', { formatsToSupport: formats, verbose: false, experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
+        const r = await s.scanFile(file, false); s.clear();
+        if (!await found(r, close)) startCam();
+      } catch (err) { toast('Geen streepjescode gevonden op die foto'); startCam(); }
+    };
+    const startCam = async () => {
+      if (done) return;
+      const box = $('#reader', sh); if (!box) return;
+      box.innerHTML = '';
+      scanner = new H.Html5Qrcode('reader', { formatsToSupport: formats, verbose: false, experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
+      try {
+        await scanner.start({ facingMode: 'environment' },
+          { fps: 12, qrbox: (w, h) => ({ width: Math.floor(Math.min(w * 0.88, 340)), height: Math.floor(Math.min(h * 0.5, 150)) }), aspectRatio: 1.333 },
+          t => found(t, close), () => { });
+      } catch (err) {
+        console.warn(err); scanner = null;
+        box.innerHTML = `<p class="reader-msg">De camera kon niet gestart worden. Geef de app toestemming voor de camera (iPhone: Instellingen › Safari › Camera), of kies hieronder een foto van de streepjescode.</p>`;
+      }
+    };
+    setTimeout(startCam, 320);
+  });
+}
+
+/* ================= categorieën ================= */
+function viewCats() {
+  const list = cats();
+  const count = id => DB.books.filter(b => b.cat === id).length;
+  app.innerHTML = topbar('Categorieën', { back: '#/' }) + `<main>
+    <p class="hint">Elk boek hoort bij één categorie. Tik op een naam om die te wijzigen; met de pijltjes bepaal je de volgorde in de keuzelijsten.</p>
+    <div class="group">${list.map((c, i) => `<div class="cat-row">
+      <button class="cat-name" data-ren="${c.id}"><b>${esc(c.name)}</b><span>${plural(count(c.id), 'boek', 'boeken')}</span></button>
+      <button class="tbtn" data-up="${i}" ${i ? '' : 'disabled'} aria-label="Omhoog">${I.up}</button>
+      <button class="tbtn" data-down="${i}" ${i < list.length - 1 ? '' : 'disabled'} aria-label="Omlaag">${I.down}</button>
+      <button class="tbtn danger" data-del="${c.id}" aria-label="Verwijderen">${I.trash}</button></div>`).join('') || '<p class="hint" style="padding:14px 16px">Nog geen categorieën.</p>'}</div>
+  </main><button class="fab" id="add">${I.plus} Categorie</button>`;
+  const reorder = async (i, j) => { const l = cats(); [l[i], l[j]] = [l[j], l[i]]; for (let k = 0; k < l.length; k++) if (l[k].order !== k) { l[k].order = k; await DB.saveItem(l[k], true); } Sync.soon(); viewCats(); };
+  $$('[data-up]').forEach(x => x.onclick = () => reorder(+x.dataset.up, +x.dataset.up - 1));
+  $$('[data-down]').forEach(x => x.onclick = () => reorder(+x.dataset.down, +x.dataset.down + 1));
+  $$('[data-ren]').forEach(x => x.onclick = async () => {
+    const c = DB.item(x.dataset.ren); const name = await promptSheet('Categorie wijzigen', 'Naam', c.name);
+    if (name && name !== c.name) { c.name = name; await DB.saveItem(c); viewCats(); }
+  });
+  $$('[data-del]').forEach(x => x.onclick = async () => {
+    const c = DB.item(x.dataset.del), n = count(c.id);
+    if (n) { toast(`Nog ${plural(n, 'boek', 'boeken')} in “${c.name}”: geef die eerst een andere categorie`); return; }
+    if (await confirmSheet('Categorie verwijderen?', `“${c.name}” wordt uit de lijst gewist.`, 'Verwijderen')) { await DB.deleteItem(c.id); viewCats(); }
+  });
+  $('#add').onclick = async () => {
+    const name = await promptSheet('Nieuwe categorie', 'Naam van de categorie', '', 'Toevoegen');
+    if (!name) return;
+    if (cats().some(x => norm(x.name) === norm(name))) { toast('Die categorie bestaat al'); return; }
+    await DB.saveItem({ id: catId(name) + '_' + uid().slice(-4), kind: 'cat', name, order: cats().length }); viewCats();
+  };
+}
