@@ -1,7 +1,7 @@
 /* Bibliotheca Halcón – kern: hulpfuncties, opslag, synchronisatie, foto's, wisselkoersen, ISBN, ui-bouwstenen.
    Zelfde opbouw als Valkerij Halcón. Geen build nodig. */
 'use strict';
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.2';
 
 /* ================= helpers ================= */
 const $ = (s, el = document) => el.querySelector(s);
@@ -277,6 +277,14 @@ const Files = {
       const { data, error } = await Sync.sb.storage.from(BUCKET).createSignedUrl(ref.path, 3600);
       if (!error) { this.urls[ref.path] = { url: data.signedUrl, until: Date.now() + 3300e3 }; return data.signedUrl; }
     }
+    return null;
+  },
+  /** de grote foto als Blob (op dit toestel of online), of null */
+  async blob(ref) {
+    if (!ref) return null;
+    if (ref.local) { const f = await DB.get('files', ref.local); if (f && f.blob) return f.blob; }
+    const u = ref.path ? await this.url(ref) : null;
+    if (u) { const r = await fetch(u); if (r.ok) return await r.blob(); }
     return null;
   },
   async remove(ref) {

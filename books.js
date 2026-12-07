@@ -200,7 +200,7 @@ function viewEdit(id) {
   const phPick = f => `<div class="pick" data-pick="${f}">
       <label class="pv">${b[f] ? `<img src="${b[f].thumb}" alt="">` : `<span class="add">${I.camera}<b>${f === 'cover' ? 'Kaft' : 'Achterkant'}</b></span>`}
         <input type="file" accept="image/*" hidden></label>
-      <div class="pl"><span>${f === 'cover' ? 'Kaft' : 'Achterkant'}</span>${b[f] ? `<button type="button" class="rm" data-rm="${f}">Wissen</button>` : ''}</div></div>`;
+      <div class="pl">${b[f] ? `<button type="button" class="crop" data-crop="${f}">Bijsnijden</button><button type="button" class="rm" data-rm="${f}">Wissen</button>` : `<span>${f === 'cover' ? 'Kaft' : 'Achterkant'}</span>`}</div></div>`;
   app.innerHTML = topbar(isNew ? 'Nieuw boek' : 'Boek bewerken', { back: isNew ? '#/' : `#/boek/${id}`, right: '<button class="textbtn" data-save>Bewaar</button>' }) + `<main>
     <form class="form" id="bf" autocomplete="off">
       <button type="button" class="btn scan" id="scan">${I.barcode} ${isNew ? 'Scan streepjescode (ISBN)' : 'Opnieuw scannen'}</button>
@@ -245,8 +245,21 @@ function viewEdit(id) {
     const box = $(`[data-pick="${f}"]`, F);
     $('input', box).onchange = async e => {
       const file = e.target.files[0]; if (!file) return;
-      try { b[f] = await Files.fromPicked(file, b.id, f); box.outerHTML = phPick(f); bindPick(f); }
-      catch (err) { toast(err.message); }
+      e.target.value = '';
+      try {
+        const cropped = await cropPhoto(file, f === 'cover' ? 'Kaft bijsnijden' : 'Achterkant bijsnijden');
+        if (!cropped) return;
+        b[f] = await Files.fromPicked(cropped, b.id, f); box.outerHTML = phPick(f); bindPick(f);
+      } catch (err) { toast(err.message); }
+    };
+    const cr = $('[data-crop]', box); if (cr) cr.onclick = async () => {
+      try {
+        const full = await Files.blob(b[f]);
+        if (!full) { toast('De grote foto is nu niet beschikbaar (offline?)'); return; }
+        const cropped = await cropPhoto(full, f === 'cover' ? 'Kaft bijsnijden' : 'Achterkant bijsnijden');
+        if (!cropped) return;
+        b[f] = await Files.fromPicked(cropped, b.id, f); box.outerHTML = phPick(f); bindPick(f);
+      } catch (err) { toast(err.message); }
     };
     const rm = $('[data-rm]', box); if (rm) rm.onclick = () => { b[f] = null; box.outerHTML = phPick(f); bindPick(f); };
   };
