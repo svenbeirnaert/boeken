@@ -1,6 +1,6 @@
-const CACHE = 'bibliotheca-v1';
+const CACHE = 'bibliotheca-v2';
 const FILES = ['./', 'index.html', 'styles.css', 'core.js', 'books.js', 'export.js', 'app.js', 'config.js', 'manifest.webmanifest',
-  'vendor/supabase.js', 'vendor/jspdf.umd.min.js', 'vendor/xlsx.mini.min.js', 'vendor/html5-qrcode.min.js',
+  'vendor/supabase.js', 'vendor/jspdf.umd.min.js', 'vendor/xlsx.mini.min.js', 'vendor/barcode-detector.js', 'vendor/zxing_reader.wasm',
   'fonts/cormorant-600.woff2', 'fonts/cormorant-500i.woff2', 'fonts/ebg-400.woff2', 'fonts/ebg-400i.woff2', 'fonts/ebg-600.woff2',
   'fonts/ebg-400.ttf', 'fonts/ebg-400i.ttf', 'fonts/ebg-600.ttf', 'fonts/cormorant-600.ttf',
   'icons/logo-gold.png', 'icons/placeholder.jpg', 'icons/apple-touch-icon.png', 'icons/icon-192.png', 'icons/icon-512.png'];

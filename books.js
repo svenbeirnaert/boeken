@@ -344,54 +344,116 @@ function viewEdit(id) {
   };
 }
 
-/* ================= streepjescode scannen ================= */
-async function scanSheet(onCode) {
-  try { await loadScript('vendor/html5-qrcode.min.js'); } catch { toast('De scanner kon niet geladen worden – ben je online?'); return; }
-  const H = window.__Html5QrcodeLibrary__, FMT = H.Html5QrcodeSupportedFormats;
-  const formats = [FMT.EAN_13, FMT.EAN_8, FMT.UPC_A];
-  let scanner = null, done = false, lastWarn = 0;
-  const stop = async () => { if (scanner) { try { if (scanner.isScanning) await scanner.stop(); scanner.clear(); } catch (e) { } scanner = null; } };
-  const found = async (text, close) => {
-    const code = ISBN.clean(text);
-    if (!(ISBN.valid13(code) && /^97[89]/.test(code))) {
-      if (Date.now() - lastWarn > 2500) { lastWarn = Date.now(); toast('Dit is geen ISBN-streepjescode'); }
-      return false;
+/* ================= streepjescode scannen =================
+   Eigen camerabeeld in hoge resolutie + ZXing (WebAssembly) via BarcodeDetector; werkt ook in Safari op iPhone. */
+const SCAN_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e'];
+let detectorP = null;
+function getDetector() {
+  return detectorP = detectorP || (async () => {
+    if ('BarcodeDetector' in window) {
+      try { const f = await window.BarcodeDetector.getSupportedFormats(); if (f.includes('ean_13')) return new window.BarcodeDetector({ formats: SCAN_FORMATS }); } catch (e) { }
     }
-    if (done) return true; done = true;
-    if (navigator.vibrate) navigator.vibrate(60);
-    await stop(); close(); onCode(code); return true;
-  };
-  openSheet(`<div class="sh"><button data-x>Annuleer</button><h2>Scan ISBN</h2><span class="sh-sp"></span></div>
-    <div id="reader" class="reader"><p class="reader-msg">Camera starten…</p></div>
-    <p class="hint center">Houd de streepjescode op de achterkant van het boek in het kader. Meestal staat het ISBN er net boven.</p>
-    <label class="btn secondary">${I.camera} Foto van de streepjescode kiezen<input type="file" accept="image/*" hidden data-file></label>
-    <div id="reader-file" hidden></div>`, (sh, close) => {
-    $('[data-x]', sh).onclick = () => { stop(); close(); };
-    sh.addEventListener('dismiss', stop);
+    await loadScript('vendor/barcode-detector.js');
+    const API = window.BarcodeDetectionAPI;
+    API.setZXingModuleOverrides({ locateFile: (path, prefix) => path.endsWith('.wasm') ? new URL('vendor/' + path, location.href).href : prefix + path });
+    const d = new API.BarcodeDetector({ formats: SCAN_FORMATS });
+    await API.prepareZXingModule({ fireImmediately: true });
+    return d;
+  })().catch(e => { detectorP = null; throw e; });
+}
+function isbnFromCode(text) {
+  const c = ISBN.clean(text);
+  return ISBN.valid13(c) && /^97[89]/.test(c) ? c : null;
+}
+async function decodeImageFile(file, det) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    // grote foto's verkleinen; een paar uitsneden en draaiingen proberen
+    for (const max of [1600, 1000, 2400]) {
+      for (const rot of [0, 90]) {
+        const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        const w = Math.round(img.naturalWidth * k), h = Math.round(img.naturalHeight * k);
+        const c = document.createElement('canvas'); const x = c.getContext('2d');
+        if (rot) { c.width = h; c.height = w; x.translate(h, 0); x.rotate(Math.PI / 2); } else { c.width = w; c.height = h; }
+        x.drawImage(img, 0, 0, w, h);
+        const r = await det.detect(x.getImageData(0, 0, c.width, c.height));
+        for (const b of r) { const i = isbnFromCode(b.rawValue); if (i) return i; }
+      }
+    }
+    return null;
+  } finally { URL.revokeObjectURL(url); }
+}
+async function scanSheet(onCode) {
+  let stream = null, timer = null, done = false, lastWarn = 0, torch = false;
+  const stop = () => { clearTimeout(timer); timer = null; if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; } };
+  openSheet(`<div class="sh"><button data-x>Annuleer</button><h2>Scan ISBN</h2><button data-torch hidden>Lamp</button><span class="sh-sp" data-sp></span></div>
+    <div class="reader"><video playsinline muted autoplay></video><div class="aim"><i></i></div><p class="reader-msg">Camera starten…</p></div>
+    <p class="hint center">Houd de streepjescode <b>horizontaal</b> in het kader, op zo'n 15 à 20 cm afstand, met genoeg licht. Hou even stil tot het beeld scherp is.</p>
+    <label class="btn secondary">${I.camera} Foto van de streepjescode<input type="file" accept="image/*" hidden data-file></label>`, (sh, close) => {
+    const video = $('video', sh), msg = $('.reader-msg', sh), canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const finish = code => { if (done) return; done = true; if (navigator.vibrate) navigator.vibrate(60); stop(); close(); onCode(code); };
+    const quit = () => { done = true; stop(); };
+    $('[data-x]', sh).onclick = () => { quit(); close(); };
+    sh.addEventListener('dismiss', quit);
+    let det = null;
     $('[data-file]', sh).onchange = async e => {
       const file = e.target.files[0]; if (!file) return;
-      await stop();
+      msg.hidden = false; msg.textContent = 'Foto lezen…';
       try {
-        const s = new H.Html5Qrcode('reader-file', { formatsToSupport: formats, verbose: false, experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
-        const r = await s.scanFile(file, false); s.clear();
-        if (!await found(r, close)) startCam();
-      } catch (err) { toast('Geen streepjescode gevonden op die foto'); startCam(); }
+        det = det || await getDetector();
+        const code = await decodeImageFile(file, det);
+        if (code) finish(code);
+        else { msg.textContent = stream ? '' : 'Geen ISBN-streepjescode gevonden op die foto.'; msg.hidden = !!stream; toast('Geen ISBN-streepjescode gevonden op die foto'); }
+      } catch (err) { console.warn(err); toast('De foto kon niet gelezen worden'); }
     };
-    const startCam = async () => {
-      if (done) return;
-      const box = $('#reader', sh); if (!box) return;
-      box.innerHTML = '';
-      scanner = new H.Html5Qrcode('reader', { formatsToSupport: formats, verbose: false, experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
-      try {
-        await scanner.start({ facingMode: 'environment' },
-          { fps: 12, qrbox: (w, h) => ({ width: Math.floor(Math.min(w * 0.88, 340)), height: Math.floor(Math.min(h * 0.5, 150)) }), aspectRatio: 1.333 },
-          t => found(t, close), () => { });
-      } catch (err) {
-        console.warn(err); scanner = null;
-        box.innerHTML = `<p class="reader-msg">De camera kon niet gestart worden. Geef de app toestemming voor de camera (iPhone: Instellingen › Safari › Camera), of kies hieronder een foto van de streepjescode.</p>`;
+    const loop = async () => {
+      if (done || !stream) return;
+      const vw = video.videoWidth, vh = video.videoHeight;
+      if (vw && vh) {
+        try {
+          // middenstrook van het beeld (waar het kader staat), op volle resolutie
+          const sw = Math.round(vw * 0.9), shh = Math.round(vh * 0.5);
+          const k = Math.min(1, 1920 / sw);
+          canvas.width = Math.round(sw * k); canvas.height = Math.round(shh * k);
+          ctx.drawImage(video, (vw - sw) / 2, (vh - shh) / 2, sw, shh, 0, 0, canvas.width, canvas.height);
+          const r = await det.detect(ctx.getImageData(0, 0, canvas.width, canvas.height));
+          for (const b of r) {
+            const code = isbnFromCode(b.rawValue);
+            if (code) return finish(code);
+            if (Date.now() - lastWarn > 3000) { lastWarn = Date.now(); toast('Dit is geen ISBN-streepjescode (prijs- of winkelcode?)'); }
+          }
+        } catch (e) { console.warn(e); }
       }
+      if (!done) timer = setTimeout(loop, 90);
     };
-    setTimeout(startCam, 320);
+    (async () => {
+      try {
+        det = await getDetector();
+      } catch (e) { console.warn(e); msg.textContent = 'De scanner kon niet geladen worden. Open de app één keer met internet en probeer opnieuw.'; return; }
+      if (done) return;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+      } catch (e) {
+        console.warn(e);
+        msg.textContent = 'De camera kon niet gestart worden. Geef de app toestemming voor de camera (iPhone: Instellingen › Safari › Camera › Sta toe), of neem hieronder een foto van de streepjescode.';
+        return;
+      }
+      if (done) { stop(); return; }
+      const track = stream.getVideoTracks()[0];
+      try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) { }
+      try {
+        const caps = track.getCapabilities ? track.getCapabilities() : {};
+        if (caps.torch) {
+          const tb = $('[data-torch]', sh); tb.hidden = false; $('[data-sp]', sh).hidden = true;
+          tb.onclick = async () => { torch = !torch; try { await track.applyConstraints({ advanced: [{ torch }] }); tb.classList.toggle('on', torch); } catch (e) { } };
+        }
+      } catch (e) { }
+      video.srcObject = stream;
+      try { await video.play(); } catch (e) { }
+      msg.hidden = true;
+      loop();
+    })();
   });
 }
 

@@ -1,7 +1,7 @@
 /* Bibliotheca Halcón – kern: hulpfuncties, opslag, synchronisatie, foto's, wisselkoersen, ISBN, ui-bouwstenen.
    Zelfde opbouw als Valkerij Halcón. Geen build nodig. */
 'use strict';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 
 /* ================= helpers ================= */
 const $ = (s, el = document) => el.querySelector(s);
