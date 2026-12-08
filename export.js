@@ -7,7 +7,7 @@ const COLS = [
   ['price', 'Prijs', 0.95], ['priceEUR', 'Prijs in euro', 0.95], ['note', 'Opmerking', 2.4],
 ];
 const COL = Object.fromEntries(COLS.map(c => [c[0], c]));
-const EXPORT_DEFAULT = { cols: ['photo', 'title', 'author', 'publisher', 'year', 'lang', 'cat'], sort: 'author', dir: 1, which: 'filter', orient: 'auto', title: 'Boekenlijst' };
+const EXPORT_DEFAULT = { cols: ['photo', 'title', 'author', 'publisher', 'year', 'lang', 'cat'], sort: 'author', dir: 1, which: 'all', cats: [], langs: [], orient: 'auto', title: 'Boekenlijst' };
 const exportSettings = () => Object.assign({}, EXPORT_DEFAULT, JSON.parse(localStorage.getItem(LS + 'export') || '{}'));
 
 function cellText(b, k) {
@@ -23,16 +23,33 @@ function cellText(b, k) {
 }
 const sortLabel = k => (SORTS.find(s => s[0] === k) || [, k])[1].toLowerCase();
 
+function selectBooks(s) {
+  if (s.which !== 'pick') return DB.books.slice();
+  return DB.books.filter(b => (!s.cats.length || s.cats.includes(b.cat)) && (!s.langs.length || s.langs.includes(b.lang)));
+}
+function pickLabel(s) {
+  if (s.which !== 'pick') return '';
+  return [s.cats.map(catName).filter(Boolean).join(', '), s.langs.map(langName).join(', ')].filter(Boolean).join(' · ');
+}
+
 function viewExport() {
   const s = exportSettings();
-  const hasFilter = !!(state.f.cat || state.f.lang || state.f.q);
-  if (!hasFilter) s.which = 'all';
-  const nFilter = filterBooks(state.f).length, nAll = DB.books.length;
+  // keuze vooraf invullen met de filter van de boekenlijst
+  if (state.f.cat || state.f.lang) { s.which = 'pick'; s.cats = state.f.cat ? [state.f.cat] : []; s.langs = state.f.lang ? [state.f.lang] : []; }
+  s.cats = (s.cats || []).filter(id => DB.item(id)); s.langs = s.langs || [];
+  const nAll = DB.books.length;
   const check = (on, attrs, title, sub = '') => `<button type="button" class="check ${on ? 'on' : ''}" ${attrs}><span class="box">${I.check}</span><span><b>${title}</b>${sub ? `<span>${sub}</span>` : ''}</span></button>`;
   app.innerHTML = topbar('Lijst maken', { back: '#/' }) + `<main><form class="form" id="xf" autocomplete="off">
     <div class="group"><h3>Welke boeken</h3>
-      ${hasFilter ? check(s.which === 'filter', 'data-which="filter"', `Volgens de huidige zoekopdracht en filter`, `${plural(nFilter, 'boek', 'boeken')} · ${esc(filterLabel(state.f))}`) : ''}
       ${check(s.which === 'all', 'data-which="all"', 'Alle boeken', plural(nAll, 'boek', 'boeken'))}
+      ${check(s.which === 'pick', 'data-which="pick"', 'Een keuze maken', 'per categorie en/of taal')}
+      <div id="pick" ${s.which === 'pick' ? '' : 'hidden'}>
+        <div class="pick-h">Categorieën <small>(niets aangeduid = alle)</small></div>
+        <div class="colgrid">${cats().map(c => `<button type="button" class="chip ${s.cats.includes(c.id) ? 'on' : ''}" data-pc="${c.id}">${esc(c.name)}</button>`).join('')}</div>
+        <div class="pick-h">Talen <small>(niets aangeduid = alle)</small></div>
+        <div class="colgrid">${LANGS.map(([c, n]) => `<button type="button" class="chip ${s.langs.includes(c) ? 'on' : ''}" data-pl="${c}">${n}</button>`).join('')}</div>
+        <p class="pick-n" id="pickn"></p>
+      </div>
     </div>
     <div class="group"><h3>Gegevens in de lijst</h3>
       <div class="colgrid">${COLS.map(([k, label]) => `<button type="button" class="chip ${s.cols.includes(k) ? 'on' : ''}" data-col="${k}">${label}</button>`).join('')}</div>
@@ -55,7 +72,11 @@ function viewExport() {
   </form></main>`;
   const F = $('#xf');
   const store = () => { s.sort = F.sort.value; s.title = F.title.value.trim() || 'Boekenlijst'; localStorage.setItem(LS + 'export', JSON.stringify(s)); };
-  $$('[data-which]').forEach(x => x.onclick = () => { s.which = x.dataset.which; $$('[data-which]').forEach(y => y.classList.toggle('on', y === x)); store(); });
+  const pickN = () => { const n = selectBooks(s).length; $('#pickn').textContent = `${plural(n, 'boek', 'boeken')} in deze keuze`; };
+  $$('[data-which]').forEach(x => x.onclick = () => { s.which = x.dataset.which; $$('[data-which]').forEach(y => y.classList.toggle('on', y === x)); $('#pick').hidden = s.which !== 'pick'; pickN(); store(); });
+  $$('[data-pc]').forEach(x => x.onclick = () => { const k = x.dataset.pc; s.cats = s.cats.includes(k) ? s.cats.filter(c => c !== k) : [...s.cats, k]; x.classList.toggle('on'); pickN(); store(); });
+  $$('[data-pl]').forEach(x => x.onclick = () => { const k = x.dataset.pl; s.langs = s.langs.includes(k) ? s.langs.filter(c => c !== k) : [...s.langs, k]; x.classList.toggle('on'); pickN(); store(); });
+  pickN();
   const paintCols = () => $$('[data-col]').forEach(x => x.classList.toggle('on', s.cols.includes(x.dataset.col)));
   $$('[data-col]').forEach(x => x.onclick = () => { const k = x.dataset.col; s.cols = s.cols.includes(k) ? s.cols.filter(c => c !== k) : COLS.map(c => c[0]).filter(c => c === k || s.cols.includes(c)); paintCols(); store(); });
   $('[data-all]').onclick = () => { s.cols = COLS.map(c => c[0]); paintCols(); store(); };
@@ -64,7 +85,7 @@ function viewExport() {
   $$('#dir button').forEach(x => x.onclick = () => { s.dir = +x.dataset.d; $$('#dir button').forEach(y => y.classList.toggle('on', y === x)); store(); });
   $$('#orient button').forEach(x => x.onclick = () => { s.orient = x.dataset.o; $$('#orient button').forEach(y => y.classList.toggle('on', y === x)); store(); });
   F.sort.onchange = store; F.title.oninput = store;
-  const books = () => sortBooks(s.which === 'filter' ? filterBooks(state.f) : DB.books.slice(), s.sort, s.dir);
+  const books = () => sortBooks(selectBooks(s), s.sort, s.dir);
   const run = async (fn, btn) => {
     store();
     if (!s.cols.filter(c => c !== 'photo').length) { toast('Vink minstens één gegeven aan'); return; }
@@ -117,7 +138,7 @@ async function listPDF(list, s) {
   // foto's: afmetingen vooraf
   const sizes = {};
   if (photo) await Promise.all(list.map(async b => { if (b.cover && b.cover.thumb) sizes[b.id] = await imgSize(b.cover.thumb); }));
-  const sub = [plural(list.length, 'boek', 'boeken'), `gesorteerd op ${sortLabel(s.sort)}${s.dir < 0 ? ' (aflopend)' : ''}`, s.which === 'filter' ? filterLabel(state.f) : ''].filter(Boolean).join('  ·  ');
+  const sub = [plural(list.length, 'boek', 'boeken'), `gesorteerd op ${sortLabel(s.sort)}${s.dir < 0 ? ' (aflopend)' : ''}`, pickLabel(s)].filter(Boolean).join('  ·  ');
 
   const header = first => {
     const H = first ? 30 : 20;

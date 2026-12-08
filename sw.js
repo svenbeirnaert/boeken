@@ -1,4 +1,4 @@
-const CACHE = 'bibliotheca-v3';
+const CACHE = 'bibliotheca-v4';
 const FILES = ['./', 'index.html', 'styles.css', 'core.js', 'books.js', 'export.js', 'crop.js', 'app.js', 'config.js', 'manifest.webmanifest',
   'vendor/supabase.js', 'vendor/jspdf.umd.min.js', 'vendor/xlsx.mini.min.js', 'vendor/barcode-detector.js', 'vendor/zxing_reader.wasm',
   'fonts/cormorant-600.woff2', 'fonts/cormorant-500i.woff2', 'fonts/ebg-400.woff2', 'fonts/ebg-400i.woff2', 'fonts/ebg-600.woff2',

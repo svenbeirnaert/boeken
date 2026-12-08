@@ -48,8 +48,14 @@ async function seedDemo() {
   }
 }
 
-/* ================= router ================= */
+/* ================= router =================
+   Op de iPhone als app op het beginscherm verandert de app het adres (#…) NIET:
+   iOS trekt daar bij elke adreswijziging de cameratoestemming in. De pagina wordt dan in het geheugen bijgehouden. */
+const MEMROUTE = navigator.standalone === true;
+let memHash = location.hash || '#/';
+const curHash = () => MEMROUTE ? memHash : location.hash;
 function go(hash, replace) {
+  if (MEMROUTE) { memHash = hash; render(); return; }
   if (location.hash !== hash) state.skipGuard = true;
   replace ? location.replace(hash) : (location.hash = hash); if (location.hash === hash) render();
 }
@@ -57,15 +63,23 @@ const isDirty = () => !!(state.guard && state.guard());
 const askLeave = () => confirmSheet('Wijzigingen niet bewaard', 'Je hebt iets gewijzigd maar nog niet bewaard. Wil je deze pagina verlaten zonder te bewaren?', 'Niet bewaren', true, 'Verder bewerken');
 document.addEventListener('click', e => {
   const a = e.target.closest && e.target.closest('a[href^="#"]');
-  if (!a || a.closest('.sheet') || !isDirty()) return;
+  if (!a) return;
+  const target = a.getAttribute('href');
+  if (MEMROUTE) {
+    e.preventDefault(); e.stopPropagation();
+    if (!a.closest('.sheet') && isDirty()) askLeave().then(ok => { if (ok) { state.guard = null; go(target); } });
+    else go(target);
+    return;
+  }
+  if (a.closest('.sheet') || !isDirty()) return;
   e.preventDefault(); e.stopPropagation();
-  askLeave().then(ok => { if (ok) { state.guard = null; state.skipGuard = true; location.hash = a.getAttribute('href'); } });
+  askLeave().then(ok => { if (ok) { state.guard = null; state.skipGuard = true; location.hash = target; } });
 }, true);
 window.addEventListener('beforeunload', e => { if (isDirty()) { e.preventDefault(); e.returnValue = ''; } });
 let lastHash = location.hash;
 function render(keepScroll) {
   if (Sync.enabled && !Sync.user) { $('#sheet-root').innerHTML = ''; return viewLogin(); }
-  const h = location.hash.replace(/^#\/?/, '').split('?')[0].split('/');
+  const h = curHash().replace(/^#\/?/, '').split('?')[0].split('/');
   const y = scrollY;
   $('#sheet-root').innerHTML = '';
   state.guard = null;
@@ -79,6 +93,7 @@ function render(keepScroll) {
   window.scrollTo(0, keepScroll === true ? y : 0);
 }
 window.addEventListener('hashchange', () => {
+  if (MEMROUTE) return;
   if (!state.skipGuard && isDirty()) {
     const target = location.hash;
     history.replaceState(null, '', lastHash || '#/');
@@ -97,7 +112,7 @@ function viewLogin() {
       <label class="field"><span>Wachtwoord</span><input name="password" type="password" autocomplete="current-password" required></label>
     </div>
     <div class="btn-row"><button class="btn primary" type="submit" id="lb">Aanmelden</button></div>
-    <p class="hint center" style="margin-top:14px">Zelfde e-mailadres en wachtwoord als in Valkerij Halcón.<br>Je hoeft dit maar één keer te doen op elk toestel.</p>
+    <p class="hint center" style="margin-top:14px">Zelfde e-mailadres en wachtwoord als in Valkerij Halcón.<br>Je hoeft dit maar één keer te doen op elk toestel.<br><br><small>${APP_CREDIT}</small></p>
   </form></main>`;
   $('#lf').onsubmit = async e => {
     e.preventDefault();

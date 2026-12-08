@@ -128,7 +128,7 @@ function homeMenu() {
     ${Sync.user ? `<div class="group"><button class="menu-item" data-sync>${I.restore} Nu synchroniseren</button><button class="menu-item" data-out>${I.upload} Afmelden</button></div>` : ''}
     <div class="group"><a class="menu-item" href="../halcon/">${I.falcon} Valkerij Halcón openen</a></div>
     ${!Sync.enabled && !DB.books.length ? `<div class="group"><button class="menu-item" data-demo>${I.book} Voorbeeldgegevens laden</button></div>` : ''}
-    <p class="hint center">${esc(Sync.label())}${Sync.user ? `<br>${esc(Sync.user.email)}` : ''}<br>Bibliotheca Halcón · versie ${APP_VERSION}</p>`, (sh, close) => {
+    <p class="hint center">${esc(Sync.label())}${Sync.user ? `<br>${esc(Sync.user.email)}` : ''}<br>Bibliotheca Halcón · versie ${APP_VERSION}<br>${APP_CREDIT}</p>`, (sh, close) => {
     $('[data-x]', sh).onclick = close;
     $$('a.menu-item', sh).forEach(a => a.addEventListener('click', close));
     $('[data-exp]', sh).onclick = () => { close(); exportBackup(); };
@@ -209,7 +209,7 @@ function viewEdit(id) {
         <label class="field"><span>Titel *</span><textarea name="title" rows="1" class="grow">${esc(b.title)}</textarea></label>
         <label class="field"><span>Auteur(s)</span><input name="author" value="${esc(b.author)}"></label>
         <label class="field"><span>Uitgeverij</span><input name="publisher" list="dl-pub" value="${esc(b.publisher)}"></label>
-        <div class="field isbn"><span>ISBN</span><div class="inrow"><input name="isbn" inputmode="numeric" value="${esc(b.isbn)}" placeholder="13 of 10 cijfers"><button type="button" class="mini-btn" id="lookup">${I.search} Opzoeken</button></div></div>
+        <div class="field isbn"><span>ISBN</span><div class="inrow"><input name="isbn" inputmode="text" autocapitalize="characters" autocorrect="off" spellcheck="false" value="${esc(b.isbn)}" placeholder="13 of 10 tekens (soms eindigend op X)"><button type="button" class="mini-btn" id="lookup">${I.search} Opzoeken</button></div></div>
         <div class="two"><label class="field"><span>Jaar van uitgave</span><input name="year" inputmode="numeric" maxlength="4" value="${esc(b.year)}"></label>
           <label class="field"><span>Druk</span><input name="edition" inputmode="numeric" value="${esc(b.edition)}" placeholder="bv. 1"></label></div>
         <div class="two"><label class="field"><span>Taal</span><select name="lang"><option value="">–</option>${LANGS.map(([c, n]) => opt(c, b.lang, n)).join('')}</select></label>
@@ -254,8 +254,13 @@ function viewEdit(id) {
     };
     const cr = $('[data-crop]', box); if (cr) cr.onclick = async () => {
       try {
-        const full = await Files.blob(b[f]);
-        if (!full) { toast('De grote foto is nu niet beschikbaar (offline?)'); return; }
+        let full = await Files.blob(b[f]);
+        if (!full && b[f].thumb) {
+          // grote foto niet (meer) beschikbaar: met de kleine versie werken
+          toast(navigator.onLine ? 'De grote foto werd niet gevonden: neem best een nieuwe foto. Je snijdt nu de kleine versie bij.' : 'Offline: je snijdt de kleine versie bij');
+          full = await (await fetch(b[f].thumb)).blob();
+        }
+        if (!full) { toast('De foto is niet beschikbaar'); return; }
         const cropped = await cropPhoto(full, f === 'cover' ? 'Kaft bijsnijden' : 'Achterkant bijsnijden');
         if (!cropped) return;
         b[f] = await Files.fromPicked(cropped, b.id, f); box.outerHTML = phPick(f); bindPick(f);
@@ -324,7 +329,8 @@ function viewEdit(id) {
       let n = 0;
       for (const k of ['title', 'author', 'publisher', 'year', 'pages', 'lang']) if (d[k] && !F[k].value.trim()) { F[k].value = d[k]; n++; }
       $$('textarea.grow', F).forEach(t => t.dispatchEvent(new Event('input')));
-      toast(d.title ? (n ? `Gevonden: ${d.title}` : 'Gevonden – je velden waren al ingevuld') : 'Niet gevonden: vul de gegevens zelf in');
+      if (d.title) toast(n ? `Gevonden: ${d.title}` : 'Gevonden – je velden waren al ingevuld');
+      else notFoundSheet(code);
     } catch (e) { toast('Opzoeken mislukt'); }
     btn.disabled = false; btn.classList.remove('busy');
   };
@@ -355,6 +361,22 @@ function viewEdit(id) {
     if (!await confirmSheet('Boek verwijderen?', `“${orig.title}” en de foto's worden uit je bibliotheek gewist.`, 'Verwijderen')) return;
     await DB.deleteBook(orig.id); state.guard = null; toast('Verwijderd'); go('#/', true);
   };
+}
+
+/* niets gevonden: op het internet laten zoeken (opent in een apart venster) */
+function notFoundSheet(code) {
+  const q = encodeURIComponent(code);
+  const links = [
+    ['Google', `https://www.google.com/search?q=ISBN+${q}`],
+    ['bol.com', `https://www.bol.com/be/nl/s/?searchtext=${q}`],
+    ['AbeBooks (ook oude en tweedehandse boeken)', `https://www.abebooks.com/servlet/SearchResults?isbn=${q}`],
+    ['Bookfinder', `https://www.bookfinder.com/search/?isbn=${q}&mode=isbn&st=sr&ac=qr`],
+  ];
+  openSheet(`<div class="sh"><h2>Niet gevonden</h2><button data-x>Sluit</button></div>
+    <p class="sheet-text">ISBN ${esc(code)} staat niet in de gratis boekendatabanken (Google Books en Open Library). Dat gebeurt vaak bij oudere of gespecialiseerde boeken. Zoek het boek op het internet en vul de gegevens zelf in; het ISBN is al ingevuld.</p>
+    <div class="group">${links.map(([n, u]) => `<a class="menu-item" href="${u}" target="_blank" rel="noopener">${I.search} Zoeken op ${esc(n)}</a>`).join('')}</div>`, (sh, close) => {
+    $('[data-x]', sh).onclick = close;
+  });
 }
 
 /* ================= streepjescode scannen =================

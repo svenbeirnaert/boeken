@@ -1,7 +1,8 @@
 /* Bibliotheca Halcón – kern: hulpfuncties, opslag, synchronisatie, foto's, wisselkoersen, ISBN, ui-bouwstenen.
    Zelfde opbouw als Valkerij Halcón. Geen build nodig. */
 'use strict';
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.0.3';
+const APP_CREDIT = 'Gemaakt door Sven Beirnaert met hulp van Claude AI';
 
 /* ================= helpers ================= */
 const $ = (s, el = document) => el.querySelector(s);
@@ -162,7 +163,7 @@ const Sync = {
       const changed = await this.pull();
       this.lastOk = Date.now(); localStorage.setItem(LS + 'lastSyncOk', this.lastOk);
       this.error = ''; this.setStatus('ok');
-      if (changed && !$('.sheet.show') && !/bewerk|nieuw|lijst/.test(location.hash) && !document.activeElement.matches('input,textarea,select')) render(true);
+      if (changed && !$('.sheet.show') && !/bewerk|nieuw|lijst/.test(curHash()) && !document.activeElement.matches('input,textarea,select')) render(true);
     } catch (e) {
       console.warn('sync', e); this.error = e.message || String(e);
       this.setStatus(navigator.onLine ? 'error' : 'offline');
@@ -257,7 +258,11 @@ const Files = {
     for (const f of pend) {
       const b = await DB.get('books', f.bookId);
       const ref = b && !b.deleted && b[f.field];
-      if (!ref || ref.local !== f.id) { await DB.del('files', f.id); continue; } // foto intussen vervangen of boek gewist
+      if (!ref || ref.local !== f.id) {
+        // nog niet bewaard (boek wordt net bewerkt): laten staan; pas na een dag opruimen (vervangen foto of gewist boek)
+        if ((b && b.deleted) || Date.now() - (f.createdAt || 0) > 864e5) await DB.del('files', f.id);
+        continue;
+      }
       const path = `${Sync.user.id}/${f.id}.jpg`;
       const { error } = await Sync.sb.storage.from(BUCKET).upload(path, f.blob, { contentType: 'image/jpeg', upsert: true });
       if (error) throw new Error('Foto opladen mislukt: ' + (error.message || error));
@@ -283,8 +288,10 @@ const Files = {
   async blob(ref) {
     if (!ref) return null;
     if (ref.local) { const f = await DB.get('files', ref.local); if (f && f.blob) return f.blob; }
-    const u = ref.path ? await this.url(ref) : null;
-    if (u) { const r = await fetch(u); if (r.ok) return await r.blob(); }
+    if (ref.path && Sync.sb && navigator.onLine) {
+      try { const { data, error } = await Sync.sb.storage.from(BUCKET).download(ref.path); if (!error && data) return data; } catch (e) { console.warn(e); }
+      try { const u = await this.url(ref); if (u) { const r = await fetch(u); if (r.ok) return await r.blob(); } } catch (e) { console.warn(e); }
+    }
     return null;
   },
   async remove(ref) {
@@ -354,42 +361,73 @@ const ISBN = {
   },
   ok(s) { s = this.clean(s); return this.valid13(s) || this.valid10(s); },
   pretty(s) { return this.clean(s); },
-  /** zoekt titel, auteur… op bij Google Books en Open Library */
+  to10(s) {
+    s = this.clean(s);
+    if (s.length === 10) return s;
+    if (s.length !== 13 || !s.startsWith('978')) return '';
+    const core = s.slice(3, 12);
+    const c = (11 - [...core].reduce((a, d, i) => a + (+d) * (10 - i), 0) % 11) % 11;
+    return core + (c === 10 ? 'X' : String(c));
+  },
+  /** zoekt titel, auteur… op bij Google Books en Open Library (met ISBN-13 én ISBN-10) */
   async lookup(raw) {
-    const isbn = this.to13(raw); const out = {};
-    const set = (k, v) => { if (v != null && v !== '' && !out[k]) out[k] = v; };
-    const year = s => { const m = String(s || '').match(/(1[5-9]|20)\d\d/); return m ? m[0] : ''; };
-    const G = { nl: 'nl', en: 'en', fr: 'fr', de: 'de' }, O = { dut: 'nl', eng: 'en', fre: 'fr', ger: 'de' };
-    try {
-      const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`);
-      if (r.ok) {
-        const j = await r.json(); const v = j.items && j.items[0] && j.items[0].volumeInfo;
-        if (v) {
-          set('title', v.title ? v.title + (v.subtitle ? ': ' + v.subtitle : '') : '');
-          set('author', (v.authors || []).join(', '));
-          set('publisher', v.publisher); set('year', year(v.publishedDate));
-          set('pages', v.pageCount ? String(v.pageCount) : '');
-          if (v.language) set('lang', G[v.language] || 'xx');
-        }
+    const isbn = this.to13(raw), isbn10 = this.to10(isbn); const out = {};
+    const set = (k, v) => { if (v != null && v !== '' && !out[k]) out[k] = String(v); };
+    const year = s => { const m = String(s || '').match(/(1[4-9]|20)\d\d/); return m ? m[0] : ''; };
+    const G = { nl: 'nl', en: 'en', fr: 'fr', de: 'de' }, O = { dut: 'nl', eng: 'en', fre: 'fr', ger: 'de', fra: 'fr', deu: 'de', nld: 'nl' };
+    const full = () => out.title && out.author && out.publisher && out.year && out.pages && out.lang;
+    const getJSON = async (url, tries = 2) => {
+      for (let i = 0; i < tries; i++) {
+        try { const r = await fetch(url); if (r.ok) return await r.json(); if (r.status !== 429 && r.status < 500) return null; } catch (e) { console.warn(url, e); }
+        await new Promise(r => setTimeout(r, 700));
       }
-    } catch (e) { console.warn('google', e); }
-    if (!out.title || !out.publisher || !out.pages || !out.lang || !out.year) {
-      try {
-        const r = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`);
-        if (r.ok) {
-          const j = await r.json(); const v = j['ISBN:' + isbn];
-          if (v) {
-            set('title', v.title ? v.title + (v.subtitle ? ': ' + v.subtitle : '') : '');
-            set('author', (v.authors || []).map(a => a.name).join(', '));
-            set('publisher', (v.publishers || []).map(p => p.name).join(', '));
-            set('year', year(v.publish_date)); set('pages', v.number_of_pages ? String(v.number_of_pages) : '');
-          }
-        }
-        if (!out.lang && out.title) {
-          const r2 = await fetch(`https://openlibrary.org/isbn/${isbn}.json`);
-          if (r2.ok) { const e = await r2.json(); const l = e.languages && e.languages[0] && e.languages[0].key.split('/').pop(); if (l) set('lang', O[l] || 'xx'); }
-        }
-      } catch (e) { console.warn('openlibrary', e); }
+      return null;
+    };
+    // 1. Google Books
+    for (const q of [isbn, isbn10].filter(Boolean)) {
+      if (out.title) break;
+      const j = await getJSON(`https://www.googleapis.com/books/v1/volumes?q=isbn:${q}`);
+      const v = j && j.items && j.items[0] && j.items[0].volumeInfo;
+      if (v) {
+        set('title', v.title ? v.title + (v.subtitle ? ': ' + v.subtitle : '') : '');
+        set('author', (v.authors || []).join(', '));
+        set('publisher', v.publisher); set('year', year(v.publishedDate));
+        set('pages', v.pageCount || '');
+        if (v.language) set('lang', G[v.language] || 'xx');
+      }
+    }
+    // 2. Open Library (boekgegevens)
+    if (!full()) {
+      const keys = [isbn, isbn10].filter(Boolean).map(k => 'ISBN:' + k).join(',');
+      const j = await getJSON(`https://openlibrary.org/api/books?bibkeys=${keys}&format=json&jscmd=data`);
+      const v = j && (j['ISBN:' + isbn] || (isbn10 && j['ISBN:' + isbn10]));
+      if (v) {
+        set('title', v.title ? v.title + (v.subtitle ? ': ' + v.subtitle : '') : '');
+        set('author', (v.authors || []).map(a => a.name).join(', '));
+        set('publisher', (v.publishers || []).map(p => p.name).join(', '));
+        set('year', year(v.publish_date)); set('pages', v.number_of_pages || '');
+      }
+    }
+    // 3. Open Library (zoeken: vindt soms boeken die de andere niet hebben)
+    if (!full()) {
+      const j = await getJSON(`https://openlibrary.org/search.json?isbn=${isbn}&fields=title,subtitle,author_name,publisher,publish_year,first_publish_year,number_of_pages_median,language&limit=1`);
+      const v = j && j.docs && j.docs[0];
+      if (v) {
+        set('title', v.title ? v.title + (v.subtitle ? ': ' + v.subtitle : '') : '');
+        set('author', (v.author_name || []).join(', '));
+        set('publisher', (v.publisher || [])[0]);
+        set('year', (v.publish_year || []).sort()[0] || v.first_publish_year || '');
+        set('pages', v.number_of_pages_median || '');
+        if (v.language && v.language.length === 1) set('lang', O[v.language[0]] || 'xx');
+      }
+    }
+    // 4. taal via de editie bij Open Library
+    if (!out.lang && out.title) {
+      for (const q of [isbn, isbn10].filter(Boolean)) {
+        const e = await getJSON(`https://openlibrary.org/isbn/${q}.json`, 1);
+        const l = e && e.languages && e.languages[0] && e.languages[0].key.split('/').pop();
+        if (l) { set('lang', O[l] || 'xx'); break; }
+      }
     }
     return out;
   },
