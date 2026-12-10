@@ -1,7 +1,7 @@
 /* Bibliotheca Halcón – kern: hulpfuncties, opslag, synchronisatie, foto's, wisselkoersen, ISBN, ui-bouwstenen.
    Zelfde opbouw als Valkerij Halcón. Geen build nodig. */
 'use strict';
-const APP_VERSION = '1.0.3';
+const APP_VERSION = '1.1.0';
 const APP_CREDIT = 'Gemaakt door Sven Beirnaert met hulp van Claude AI';
 
 /* ================= helpers ================= */
@@ -23,6 +23,10 @@ const coll = new Intl.Collator('nl', { sensitivity: 'base', numeric: true });
 const LANGS = [['nl', 'Nederlands'], ['en', 'Engels'], ['fr', 'Frans'], ['de', 'Duits'], ['xx', 'Andere']];
 const langName = c => (LANGS.find(l => l[0] === c) || [, ''])[1];
 const CONDITIONS = ['Nieuw', 'Zeer goed', 'Goed', 'Matig', 'Beschadigd'];
+/* twee delen van de bibliotheek */
+const TYPES = { book: { one: 'boek', more: 'boeken', One: 'Boek', More: 'Boeken' }, mag: { one: 'tijdschrift', more: 'tijdschriften', One: 'Tijdschrift', More: 'Tijdschriften' } };
+const typeOf = b => b && b.type === 'mag' ? 'mag' : 'book';
+const TT = b => TYPES[typeOf(b)];
 const DEFAULT_CATS = ['Valkerij', 'Jacht', 'Natuur', 'Vogelgids', 'Kunst', 'Andere'];
 
 /* ================= icons ================= */
@@ -127,6 +131,17 @@ const storeOf = kind => kind === 'book' ? 'books' : 'items';
 const catId = name => 'cat_' + norm(name);
 const cats = () => DB.list('cat').sort((a, b) => (a.order ?? 999) - (b.order ?? 999) || coll.compare(a.name, b.name));
 const catName = id => (DB.item(id) || {}).name || '';
+/** eenmalig (en veilig om te herhalen): alles in de categorie "Tijdschrift(en)" verhuist naar het deel Tijdschriften */
+async function migrateMagazines() {
+  const magCats = DB.list('cat').filter(c => ['tijdschrift', 'tijdschriften'].includes(norm(c.name))).map(c => c.id);
+  if (!magCats.length) return false;
+  let n = 0;
+  for (const b of DB.books) if (magCats.includes(b.cat)) { b.type = 'mag'; b.cat = ''; await DB.saveBook(b, true); n++; }
+  for (const id of magCats) if (!DB.books.some(b => b.cat === id)) await DB.deleteItem(id, true);
+  Sync.soon();
+  if (n) toast(`${plural(n, 'tijdschrift', 'tijdschriften')} verhuisd naar het deel Tijdschriften`);
+  return true;
+}
 async function ensureCats() {
   // vaste id's: twee toestellen die tegelijk starten maken geen dubbele categorieën
   if (DB.list('cat').length || localStorage.getItem(LS + 'catsSeeded')) return;
@@ -163,7 +178,8 @@ const Sync = {
       const changed = await this.pull();
       this.lastOk = Date.now(); localStorage.setItem(LS + 'lastSyncOk', this.lastOk);
       this.error = ''; this.setStatus('ok');
-      if (changed && !$('.sheet.show') && !/bewerk|nieuw|lijst/.test(curHash()) && !document.activeElement.matches('input,textarea,select')) render(true);
+      if (changed && await migrateMagazines()) render(true);
+      else if (changed && !$('.sheet.show') && !/bewerk|nieuw|lijst/.test(curHash()) && !document.activeElement.matches('input,textarea,select')) render(true);
     } catch (e) {
       console.warn('sync', e); this.error = e.message || String(e);
       this.setStatus(navigator.onLine ? 'error' : 'offline');

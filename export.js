@@ -1,17 +1,18 @@
 /* Bibliotheca Halcón – lijst maken: PDF en Excel, met zelf gekozen gegevens en sortering */
 'use strict';
 const COLS = [
-  ['photo', 'Foto kaft', 0], ['title', 'Titel', 3], ['author', 'Auteur(s)', 2], ['publisher', 'Uitgeverij', 1.6],
+  ['photo', 'Foto kaft', 0], ['type', 'Soort', 0.95], ['title', 'Titel', 3], ['author', 'Auteur(s)', 2], ['publisher', 'Uitgeverij', 1.6],
   ['year', 'Jaar', 0.62], ['edition', 'Druk', 0.55], ['lang', 'Taal', 1], ['cat', 'Categorie', 1.15], ['isbn', 'ISBN', 1.5],
   ['pages', "Pagina's", 0.72], ['condition', 'Staat', 0.95], ['bought', 'Aankoopdatum', 1.1], ['shop', 'Waar gekocht', 1.4],
   ['price', 'Prijs', 0.95], ['priceEUR', 'Prijs in euro', 0.95], ['note', 'Opmerking', 2.4],
 ];
 const COL = Object.fromEntries(COLS.map(c => [c[0], c]));
-const EXPORT_DEFAULT = { cols: ['photo', 'title', 'author', 'publisher', 'year', 'lang', 'cat'], sort: 'author', dir: 1, which: 'all', cats: [], langs: [], orient: 'auto', title: 'Boekenlijst' };
+const EXPORT_DEFAULT = { cols: ['photo', 'title', 'author', 'publisher', 'year', 'lang', 'cat'], sort: 'author', dir: 1, which: 'all', kinds: 'book', cats: [], langs: [], orient: 'auto', title: 'Boekenlijst' };
 const exportSettings = () => Object.assign({}, EXPORT_DEFAULT, JSON.parse(localStorage.getItem(LS + 'export') || '{}'));
 
 function cellText(b, k) {
   switch (k) {
+    case 'type': return TT(b).One;
     case 'lang': return langName(b.lang);
     case 'cat': return catName(b.cat);
     case 'bought': return fmtD(b.bought);
@@ -24,12 +25,14 @@ function cellText(b, k) {
 const sortLabel = k => (SORTS.find(s => s[0] === k) || [, k])[1].toLowerCase();
 
 function selectBooks(s) {
-  if (s.which !== 'pick') return DB.books.slice();
-  return DB.books.filter(b => (!s.cats.length || s.cats.includes(b.cat)) && (!s.langs.length || s.langs.includes(b.lang)));
+  const base = DB.books.filter(b => s.kinds === 'both' || typeOf(b) === (s.kinds || 'book'));
+  if (s.which !== 'pick') return base;
+  return base.filter(b => (!s.cats.length || s.cats.includes(b.cat)) && (!s.langs.length || s.langs.includes(b.lang)));
 }
 function pickLabel(s) {
-  if (s.which !== 'pick') return '';
-  return [s.cats.map(catName).filter(Boolean).join(', '), s.langs.map(langName).join(', ')].filter(Boolean).join(' · ');
+  const k = s.kinds === 'both' ? 'boeken en tijdschriften' : '';
+  if (s.which !== 'pick') return k;
+  return [k, s.cats.map(catName).filter(Boolean).join(', '), s.langs.map(langName).join(', ')].filter(Boolean).join(' · ');
 }
 
 function viewExport() {
@@ -37,11 +40,15 @@ function viewExport() {
   // keuze vooraf invullen met de filter van de boekenlijst
   if (state.f.cat || state.f.lang) { s.which = 'pick'; s.cats = state.f.cat ? [state.f.cat] : []; s.langs = state.f.lang ? [state.f.lang] : []; }
   s.cats = (s.cats || []).filter(id => DB.item(id)); s.langs = s.langs || [];
+  s.kinds = state.f.type === 'mag' ? 'mag' : 'book';
   const nAll = DB.books.length;
   const check = (on, attrs, title, sub = '') => `<button type="button" class="check ${on ? 'on' : ''}" ${attrs}><span class="box">${I.check}</span><span><b>${title}</b>${sub ? `<span>${sub}</span>` : ''}</span></button>`;
   app.innerHTML = topbar('Lijst maken', { back: '#/' }) + `<main><form class="form" id="xf" autocomplete="off">
-    <div class="group"><h3>Welke boeken</h3>
-      ${check(s.which === 'all', 'data-which="all"', 'Alle boeken', plural(nAll, 'boek', 'boeken'))}
+    <div class="group"><h3>Uit welk deel</h3>
+      <div class="field"><div class="seg" id="kinds"><button type="button" data-k="book" class="${s.kinds === 'book' ? 'on' : ''}">Boeken</button><button type="button" data-k="mag" class="${s.kinds === 'mag' ? 'on' : ''}">Tijdschriften</button><button type="button" data-k="both" class="${s.kinds === 'both' ? 'on' : ''}">Beide</button></div></div>
+    </div>
+    <div class="group"><h3>Welke</h3>
+      ${check(s.which === 'all', 'data-which="all"', 'Alles uit dit deel', `<span id="nall">${plural(selectBooks({ ...s, which: 'all' }).length, 'item', 'items')}</span>`)}
       ${check(s.which === 'pick', 'data-which="pick"', 'Een keuze maken', 'per categorie en/of taal')}
       <div id="pick" ${s.which === 'pick' ? '' : 'hidden'}>
         <div class="pick-h">Categorieën <small>(niets aangeduid = alle)</small></div>
@@ -72,10 +79,11 @@ function viewExport() {
   </form></main>`;
   const F = $('#xf');
   const store = () => { s.sort = F.sort.value; s.title = F.title.value.trim() || 'Boekenlijst'; localStorage.setItem(LS + 'export', JSON.stringify(s)); };
-  const pickN = () => { const n = selectBooks(s).length; $('#pickn').textContent = `${plural(n, 'boek', 'boeken')} in deze keuze`; };
+  const pickN = () => { const n = selectBooks({ ...s, which: 'pick' }).length; $('#pickn').textContent = `${plural(n, 'item', 'items')} in deze keuze`; };
   $$('[data-which]').forEach(x => x.onclick = () => { s.which = x.dataset.which; $$('[data-which]').forEach(y => y.classList.toggle('on', y === x)); $('#pick').hidden = s.which !== 'pick'; pickN(); store(); });
   $$('[data-pc]').forEach(x => x.onclick = () => { const k = x.dataset.pc; s.cats = s.cats.includes(k) ? s.cats.filter(c => c !== k) : [...s.cats, k]; x.classList.toggle('on'); pickN(); store(); });
   $$('[data-pl]').forEach(x => x.onclick = () => { const k = x.dataset.pl; s.langs = s.langs.includes(k) ? s.langs.filter(c => c !== k) : [...s.langs, k]; x.classList.toggle('on'); pickN(); store(); });
+  $$('#kinds [data-k]').forEach(x => x.onclick = () => { s.kinds = x.dataset.k; $$('#kinds [data-k]').forEach(y => y.classList.toggle('on', y === x)); $('#nall').textContent = plural(selectBooks({ ...s, which: 'all' }).length, 'item', 'items'); pickN(); store(); });
   pickN();
   const paintCols = () => $$('[data-col]').forEach(x => x.classList.toggle('on', s.cols.includes(x.dataset.col)));
   $$('[data-col]').forEach(x => x.onclick = () => { const k = x.dataset.col; s.cols = s.cols.includes(k) ? s.cols.filter(c => c !== k) : COLS.map(c => c[0]).filter(c => c === k || s.cols.includes(c)); paintCols(); store(); });
@@ -89,7 +97,7 @@ function viewExport() {
   const run = async (fn, btn) => {
     store();
     if (!s.cols.filter(c => c !== 'photo').length) { toast('Vink minstens één gegeven aan'); return; }
-    const list = books(); if (!list.length) { toast('Geen boeken in deze lijst'); return; }
+    const list = books(); if (!list.length) { toast('Niets in deze lijst'); return; }
     const html = btn.innerHTML; btn.disabled = true; btn.textContent = 'Even geduld…';
     try { await fn(list, s); } catch (e) { console.error(e); toast('Maken mislukt: ' + (e.message || e)); }
     btn.disabled = false; btn.innerHTML = html;
@@ -138,7 +146,7 @@ async function listPDF(list, s) {
   // foto's: afmetingen vooraf
   const sizes = {};
   if (photo) await Promise.all(list.map(async b => { if (b.cover && b.cover.thumb) sizes[b.id] = await imgSize(b.cover.thumb); }));
-  const sub = [plural(list.length, 'boek', 'boeken'), `gesorteerd op ${sortLabel(s.sort)}${s.dir < 0 ? ' (aflopend)' : ''}`, pickLabel(s)].filter(Boolean).join('  ·  ');
+  const sub = [s.kinds === 'mag' ? plural(list.length, 'tijdschrift', 'tijdschriften') : s.kinds === 'both' ? plural(list.length, 'titel', 'titels') : plural(list.length, 'boek', 'boeken'), `gesorteerd op ${sortLabel(s.sort)}${s.dir < 0 ? ' (aflopend)' : ''}`, pickLabel(s)].filter(Boolean).join('  ·  ');
 
   const header = first => {
     const H = first ? 30 : 20;
@@ -211,7 +219,7 @@ async function listXLSX(list, s) {
         case 'bought': r.push(dt(b.bought)); break;
         case 'price': r.push(num(b.price) ?? ''); r.push(num(b.price) == null ? '' : (b.currency || 'EUR')); break;
         case 'priceEUR': r.push(b.priceEUR == null ? '' : +b.priceEUR); break;
-        case 'lang': case 'cat': r.push(cellText(b, k)); break;
+        case 'lang': case 'cat': case 'type': r.push(cellText(b, k)); break;
         default: r.push(String(b[k] ?? ''));
       }
     });

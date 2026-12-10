@@ -143,6 +143,7 @@ function startSyncLoop() {
   Sync.init(); await Sync.session().catch(() => null);
   if (!Sync.enabled) { await ensureCats(); if (!DB.books.length && new URLSearchParams(location.search).has('demo')) await seedDemo(); }
   render();
-  if (Sync.user) { startSyncLoop(); Sync.run().then(ensureCats); }
+  if (Sync.user) { startSyncLoop(); Sync.run().then(ensureCats).then(migrateMagazines).then(m => { if (m) render(true); }); }
+  else if (await migrateMagazines()) render(true);
   if ('serviceWorker' in navigator && location.protocol === 'https:' && !CFG.noServiceWorker) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

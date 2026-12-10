@@ -1,7 +1,7 @@
 /* Bibliotheca Halcón – boekenlijst, boekpagina, bewerken, scannen, categorieën, menu */
 'use strict';
 const app = $('#app');
-let state = { f: Object.assign({ q: '', cat: '', lang: '', sort: 'title', dir: 1, mode: 'grid' }, JSON.parse(localStorage.getItem(LS + 'filter') || '{}'), { q: '' }) };
+let state = { f: Object.assign({ q: '', type: 'book', cat: '', lang: '', sort: 'title', dir: 1, mode: 'grid' }, JSON.parse(localStorage.getItem(LS + 'filter') || '{}'), { q: '' }) };
 const saveFilter = () => { const { q, ...f } = state.f; localStorage.setItem(LS + 'filter', JSON.stringify(f)); };
 
 /* ================= sorteren & filteren ================= */
@@ -25,6 +25,7 @@ function sortVal(b, k) {
     case 'title': return titleKey(b.title);
     case 'author': return authorKey(b.author);
     case 'cat': return catName(b.cat);
+    case 'type': return TT(b).One;
     case 'lang': return langName(b.lang);
     case 'year': return num(b.year);
     case 'pages': return num(b.pages);
@@ -48,6 +49,7 @@ function sortBooks(list, k, dir = 1) {
 function filterBooks(f) {
   const words = String(f.q || '').split(/\s+/).map(norm).filter(Boolean);
   return DB.books.filter(b => {
+    if (f.type && typeOf(b) !== f.type) return false;
     if (f.cat && b.cat !== f.cat) return false;
     if (f.lang && b.lang !== f.lang) return false;
     if (!words.length) return true;
@@ -67,15 +69,17 @@ function setThumbs(root) {
 
 /* ================= boekenlijst (startpagina) ================= */
 function viewHome() {
-  const f = state.f, all = DB.books.length;
+  const f = state.f; f.type = f.type === 'mag' ? 'mag' : 'book';
+  const T = TYPES[f.type], nOf = t => DB.books.filter(b => typeOf(b) === t).length, all = nOf(f.type);
   app.innerHTML = `
     <section class="hero bordeaux">
       <img src="icons/logo-gold.png" alt="Bibliotheca Halcón">
       <div class="actions">${Sync.user ? `<span id="syncdot" class="syncdot ${Sync.status}"></span>` : ''}<button class="iconbtn" id="menu" aria-label="Menu">${I.more}</button></div>
       <div class="tooling"></div>
     </section>
+    <div class="tabs">${['book', 'mag'].map(t => `<button data-t="${t}" class="${f.type === t ? 'on' : ''}">${TYPES[t].More}<span>${fmtNum(nOf(t))}</span></button>`).join('')}</div>
     <div class="toolbar">
-      <label class="search">${I.search}<input id="q" type="search" placeholder="Zoek op titel, auteur, ISBN…" value="${esc(f.q)}" autocomplete="off"></label>
+      <label class="search">${I.search}<input id="q" type="search" placeholder="Zoek in ${T.more}: titel, auteur, ISBN…" value="${esc(f.q)}" autocomplete="off"></label>
       <div class="filters">
         <select id="fcat" class="pill ${f.cat ? 'on' : ''}"><option value="">Alle categorieën</option>${cats().map(c => `<option value="${c.id}" ${f.cat === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
         <select id="flang" class="pill ${f.lang ? 'on' : ''}"><option value="">Alle talen</option>${LANGS.map(([c, n]) => `<option value="${c}" ${f.lang === c ? 'selected' : ''}>${n}</option>`).join('')}</select>
@@ -88,13 +92,13 @@ function viewHome() {
       </div>
     </div>
     <main class="lib"><div id="results"></div></main>
-    <button class="fab" id="add">${I.plus} Boek</button>`;
+    <button class="fab" id="add">${I.plus} ${T.One}</button>`;
   const results = () => {
     const list = sortBooks(filterBooks(f), f.sort, f.dir);
-    $('#count').textContent = list.length === all ? plural(all, 'boek', 'boeken') : `${fmtNum(list.length)} van ${plural(all, 'boek', 'boeken')}`;
+    $('#count').textContent = list.length === all ? plural(all, T.one, T.more) : `${fmtNum(list.length)} van ${plural(all, T.one, T.more)}`;
     const r = $('#results');
-    if (!all) r.innerHTML = `<div class="empty">${ORN}<h2>Nog geen boeken</h2><p>Tik op <b>Boek</b> om het eerste boek van je bibliotheek toe te voegen. Met de scanner vul je titel, auteur en uitgeverij vanzelf in.</p></div>`;
-    else if (!list.length) r.innerHTML = `<div class="empty"><p>Geen boeken gevonden.</p><button class="btn secondary inline" id="clr">Filter wissen</button></div>`;
+    if (!all) r.innerHTML = `<div class="empty">${ORN}<h2>Nog geen ${T.more}</h2><p>Tik op <b>${T.One}</b> om het eerste ${T.one} toe te voegen. Met de scanner vul je titel, auteur en uitgeverij vanzelf in.</p></div>`;
+    else if (!list.length) r.innerHTML = `<div class="empty"><p>Geen ${T.more} gevonden.</p><button class="btn secondary inline" id="clr">Filter wissen</button></div>`;
     else if (f.mode === 'grid') r.innerHTML = `<div class="shelf">${list.map(b => `<a class="bk" href="#/boek/${b.id}">
         <div class="cv"><img data-th="${b.id}" alt=""></div>
         <b>${esc(b.title || 'Zonder titel')}</b><span>${esc(b.author || '')}</span><small>${esc([b.year, b.edition ? b.edition + 'e druk' : ''].filter(Boolean).join(' · '))}</small></a>`).join('')}</div>`;
@@ -112,6 +116,7 @@ function viewHome() {
   $('#fdir').onclick = () => { f.dir = -f.dir; saveFilter(); $('#fdir').innerHTML = f.dir > 0 ? I.sortAsc : I.sortDesc; results(); };
   $('#fmode').onclick = () => { f.mode = f.mode === 'grid' ? 'list' : 'grid'; saveFilter(); $('#fmode').innerHTML = f.mode === 'grid' ? I.list : I.grid; results(); };
   $('#add').onclick = () => go('#/nieuw');
+  $$('.tabs [data-t]').forEach(x => x.onclick = () => { if (f.type === x.dataset.t) return; f.type = x.dataset.t; saveFilter(); viewHome(); });
   $('#menu').onclick = homeMenu;
 }
 
@@ -153,7 +158,7 @@ function viewBook(id) {
   const eur = b.currency && b.currency !== 'EUR' && b.price !== '' && b.price != null
     ? (b.priceEUR != null ? fmtMoney(b.priceEUR) + (b.eurManual ? ' <small>(zelf ingevuld)</small>' : b.rate ? ` <small>(koers ${fmtD(b.rateDate)})</small>` : '') : b.ratePending ? '<small>wordt berekend zodra je online bent</small>' : '<small>niet gekend</small>') : '';
   const sec = (title, rows) => rows.trim() ? `<div class="group"><h3>${title}</h3>${rows}</div>` : '';
-  app.innerHTML = topbar('Boek', { back: '#/', right: `<a class="textbtn" href="#/boek/${id}/bewerk">Bewerk</a>` }) + `<main>
+  app.innerHTML = topbar(TT(b).One, { back: '#/', right: `<a class="textbtn" href="#/boek/${id}/bewerk">Bewerk</a>` }) + `<main>
     <div class="covers">${ph('cover', 'Kaft')}${ph('back', 'Achterkant')}</div>
     <h2 class="b-title">${esc(b.title || 'Zonder titel')}</h2>
     ${b.author ? `<p class="b-author">${esc(b.author)}</p>` : ''}
@@ -192,7 +197,7 @@ function viewEdit(id) {
   const orig = isNew ? null : DB.book(id);
   if (!isNew && !orig) return go('#/', true);
   const b = isNew
-    ? { id: uid(), kind: 'book', title: '', author: '', publisher: '', lang: '', cat: state.f.cat || '', year: '', edition: '', isbn: '', pages: '', condition: '', bought: '', shop: '', price: '', currency: 'EUR', priceEUR: null, eurManual: false, note: '', cover: null, back: null, createdAt: Date.now() }
+    ? { id: uid(), kind: 'book', type: state.f.type === 'mag' ? 'mag' : 'book', title: '', author: '', publisher: '', lang: '', cat: state.f.cat || '', year: '', edition: '', isbn: '', pages: '', condition: '', bought: '', shop: '', price: '', currency: 'EUR', priceEUR: null, eurManual: false, note: '', cover: null, back: null, createdAt: Date.now() }
     : JSON.parse(JSON.stringify(orig));
   const publishers = [...new Set(DB.books.map(x => x.publisher).filter(Boolean))].sort(coll.compare);
   const shops = [...new Set(DB.books.map(x => x.shop).filter(Boolean))].sort(coll.compare);
@@ -201,11 +206,12 @@ function viewEdit(id) {
       <label class="pv">${b[f] ? `<img src="${b[f].thumb}" alt="">` : `<span class="add">${I.camera}<b>${f === 'cover' ? 'Kaft' : 'Achterkant'}</b></span>`}
         <input type="file" accept="image/*" hidden></label>
       <div class="pl">${b[f] ? `<button type="button" class="crop" data-crop="${f}">Bijsnijden</button><button type="button" class="rm" data-rm="${f}">Wissen</button>` : `<span>${f === 'cover' ? 'Kaft' : 'Achterkant'}</span>`}</div></div>`;
-  app.innerHTML = topbar(isNew ? 'Nieuw boek' : 'Boek bewerken', { back: isNew ? '#/' : `#/boek/${id}`, right: '<button class="textbtn" data-save>Bewaar</button>' }) + `<main>
+  app.innerHTML = topbar(isNew ? (typeOf(b) === 'mag' ? 'Nieuw tijdschrift' : 'Nieuw boek') : TT(b).One + ' bewerken', { back: isNew ? '#/' : `#/boek/${id}`, right: '<button class="textbtn" data-save>Bewaar</button>' }) + `<main>
     <form class="form" id="bf" autocomplete="off">
       <button type="button" class="btn scan" id="scan">${I.barcode} ${isNew ? 'Scan streepjescode (ISBN)' : 'Opnieuw scannen'}</button>
       <div class="picks">${phPick('cover')}${phPick('back')}</div>
-      <div class="group"><h3>Boek</h3>
+      <div class="group"><h3>Gegevens</h3>
+        <div class="field"><span>Hoort bij</span><div class="seg" id="btype"><button type="button" data-bt="book" class="${typeOf(b) === 'book' ? 'on' : ''}">Boeken</button><button type="button" data-bt="mag" class="${typeOf(b) === 'mag' ? 'on' : ''}">Tijdschriften</button></div></div>
         <label class="field"><span>Titel *</span><textarea name="title" rows="1" class="grow">${esc(b.title)}</textarea></label>
         <label class="field"><span>Auteur(s)</span><input name="author" value="${esc(b.author)}"></label>
         <label class="field"><span>Uitgeverij</span><input name="publisher" list="dl-pub" value="${esc(b.publisher)}"></label>
@@ -228,14 +234,15 @@ function viewEdit(id) {
         <label class="field"><textarea name="note" rows="3" class="grow" placeholder="bv. gesigneerd, met stofomslag…">${esc(b.note)}</textarea></label>
       </div>
       <div class="btn-row"><button class="btn primary" type="submit">${I.check} Bewaren</button>
-        ${isNew ? '' : `<button type="button" class="btn danger" id="del">${I.trash} Boek verwijderen</button>`}</div>
+        ${isNew ? '' : `<button type="button" class="btn danger" id="del">${I.trash} ${TT(b).One} verwijderen</button>`}</div>
       <datalist id="dl-pub">${publishers.map(p => `<option value="${esc(p)}">`).join('')}</datalist>
       <datalist id="dl-shop">${shops.map(p => `<option value="${esc(p)}">`).join('')}</datalist>
     </form></main>`;
   const F = $('#bf');
   const FIELDS = ['title', 'author', 'publisher', 'isbn', 'year', 'edition', 'lang', 'pages', 'cat', 'condition', 'bought', 'shop', 'price', 'currency', 'note'];
   const collect = () => { for (const k of FIELDS) b[k] = F[k].value.trim(); if (b.cat === '__new') b.cat = ''; return b; };
-  const snapshot = () => JSON.stringify({ ...collect(), cover: b.cover && b.cover.local + (b.cover.path || ''), back: b.back && b.back.local + (b.back.path || ''), priceEUR: b.priceEUR, eurManual: b.eurManual });
+  $$('#btype [data-bt]').forEach(x => x.onclick = () => { b.type = x.dataset.bt; $$('#btype [data-bt]').forEach(y => y.classList.toggle('on', y === x)); });
+  const snapshot = () => JSON.stringify({ ...collect(), type: typeOf(b), cover: b.cover && b.cover.local + (b.cover.path || ''), back: b.back && b.back.local + (b.back.path || ''), priceEUR: b.priceEUR, eurManual: b.eurManual });
   const initial = snapshot();
   state.guard = () => snapshot() !== initial;
   $$('textarea.grow', F).forEach(t => { const g = () => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }; t.addEventListener('input', g); requestAnimationFrame(g); });
@@ -358,7 +365,7 @@ function viewEdit(id) {
   };
   F.onsubmit = save; $('[data-save]').onclick = save;
   const del = $('#del'); if (del) del.onclick = async () => {
-    if (!await confirmSheet('Boek verwijderen?', `“${orig.title}” en de foto's worden uit je bibliotheek gewist.`, 'Verwijderen')) return;
+    if (!await confirmSheet(`${TT(orig).One} verwijderen?`, `“${orig.title}” en de foto's worden uit je bibliotheek gewist.`, 'Verwijderen')) return;
     await DB.deleteBook(orig.id); state.guard = null; toast('Verwijderd'); go('#/', true);
   };
 }
@@ -496,10 +503,12 @@ async function scanSheet(onCode) {
 function viewCats() {
   const list = cats();
   const count = id => DB.books.filter(b => b.cat === id).length;
+  const catCount = id => { const nb = DB.books.filter(b => b.cat === id && typeOf(b) === 'book').length, nm = DB.books.filter(b => b.cat === id && typeOf(b) === 'mag').length;
+    return [plural(nb, 'boek', 'boeken'), nm ? plural(nm, 'tijdschrift', 'tijdschriften') : ''].filter(Boolean).join(' · '); };
   app.innerHTML = topbar('Categorieën', { back: '#/' }) + `<main>
     <p class="hint">Elk boek hoort bij één categorie. Tik op een naam om die te wijzigen; met de pijltjes bepaal je de volgorde in de keuzelijsten.</p>
     <div class="group">${list.map((c, i) => `<div class="cat-row">
-      <button class="cat-name" data-ren="${c.id}"><b>${esc(c.name)}</b><span>${plural(count(c.id), 'boek', 'boeken')}</span></button>
+      <button class="cat-name" data-ren="${c.id}"><b>${esc(c.name)}</b><span>${catCount(c.id)}</span></button>
       <button class="tbtn" data-up="${i}" ${i ? '' : 'disabled'} aria-label="Omhoog">${I.up}</button>
       <button class="tbtn" data-down="${i}" ${i < list.length - 1 ? '' : 'disabled'} aria-label="Omlaag">${I.down}</button>
       <button class="tbtn danger" data-del="${c.id}" aria-label="Verwijderen">${I.trash}</button></div>`).join('') || '<p class="hint" style="padding:14px 16px">Nog geen categorieën.</p>'}</div>
